@@ -81,7 +81,7 @@ export interface Kz3SleCandidate {
 }
 
 export interface Kz3WirelessCandidate {
-  mode: 'SLE' | 'CAT1'
+  mode: 'SLE' | 'CAT1' | 'NONE'
   reportSeconds: string
 }
 

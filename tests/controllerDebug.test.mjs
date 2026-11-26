@@ -1741,6 +1741,12 @@ test('KZ3 三种通信模式按 TCP 开关单选，保留无线记录不等于�
     { VALID: '1', RUN_ENABLE: '1', SAVED_ENABLE: '1', ONLINE: '0' }, 'run'), 'TCP')
   assert.equal(protocol.getCommunicationMode({ SAVED: 'SLE' },
     { VALID: '1', SAVED_ENABLE: '1' }, 'saved'), 'TCP')
+  const command = protocol.buildWirelessModeCommand('NONE')
+  assert.equal(command, '@CFG,WIRELESS,MODE,NONE')
+  assert.equal(protocol.communicationSaveError(command, { SAVED: 'NONE', VALID: '1' },
+    { VALID: '1', SAVED_ENABLE: '1' }), null)
+  assert.equal(protocol.getCommunicationMode({ RUN: 'NONE', PORT: '0' },
+    { RUN_ENABLE: '0' }, 'run'), 'NONE')
   for (const mode of ['SLE', 'CAT1']) {
     assert.equal(protocol.getCommunicationMode({ RUN: mode, SAVED: mode, PORT: '1' },
       { VALID: '1', RUN_ENABLE: '0', SAVED_ENABLE: '0' }, 'run'), mode)

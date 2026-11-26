@@ -137,7 +137,7 @@ function isAllowedCommand(command: string): boolean {
     command.startsWith('@CFG,SLE,NAME,') ||
     /^@CFG,SLE,INIT,0,[^,]*,1,[^,]+,[^,]+,[^,]+$/.test(command) ||
     command === '@CFG,WIRELESS,SHOW' ||
-    /^@CFG,WIRELESS,MODE,(SLE|CAT1|1|2)$/.test(command) ||
+    /^@CFG,WIRELESS,MODE,(SLE|CAT1|NONE|1|2|3)$/.test(command) ||
     /^@CFG,WIRELESS,REPORT,(?:0|[1-9]\d{0,2})$/.test(command) && Number(command.split(',')[3]) <= 255 ||
     isAllowedCat1Command(command) ||
     isAllowedEdgeTcpCommand(command) ||
@@ -537,11 +537,12 @@ export function communicationSaveError(
   edge: Record<string, string>
 ): string | null {
   if (command.startsWith('@CFG,WIRELESS,MODE,')) {
-    const target = ['SLE', '1'].includes(command.split(',')[3]) ? 'SLE' : 'CAT1'
+    const mode = command.split(',')[3]
+    const target = ({ '1': 'SLE', '2': 'CAT1', '3': 'NONE' } as Record<string, string>)[mode] ?? mode
     if (wireless.VALID !== '1' || wireless.SAVED !== target) {
       return '无线模式保存值未通过回读复核，请重新查询设备状态'
     }
-    if (edge.VALID !== '0' && (edge.VALID !== '1' || edge.SAVED_ENABLE !== '0')) {
+    if (target !== 'NONE' && edge.VALID !== '0' && (edge.VALID !== '1' || edge.SAVED_ENABLE !== '0')) {
       return '无线模式已保存，但 TCP 未确认关闭；请检查 Base 固件是否支持三种模式互斥'
     }
   }
@@ -556,7 +557,7 @@ export function communicationSaveError(
   return null
 }
 
-export type Kz3CommunicationMode = 'TCP' | 'SLE' | 'CAT1' | 'DISABLED' | 'UNKNOWN' | 'CONFLICT'
+export type Kz3CommunicationMode = 'TCP' | 'SLE' | 'CAT1' | 'NONE' | 'DISABLED' | 'UNKNOWN' | 'CONFLICT'
 
 /** TCP 开关选择通道；无线 SAVED 在 TCP 下仅为保留配置，ONLINE 不参与模式判定。 */
 export function getCommunicationMode(
@@ -574,7 +575,7 @@ export function getCommunicationMode(
     return 'TCP'
   }
   const mode = source === 'run' ? wireless.RUN : wireless.SAVED
-  if (mode === 'SLE' || mode === 'CAT1') return mode
+  if (mode === 'SLE' || mode === 'CAT1' || mode === 'NONE') return mode
   return mode === 'DISABLED' ? 'DISABLED' : 'UNKNOWN'
 }
 

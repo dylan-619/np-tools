@@ -141,7 +141,7 @@ const statusText = computed(() => {
   return labels[maintenance.status]
 })
 const communicationModeLabels = {
-  TCP: 'TCP 直连', SLE: '星闪 SLE', CAT1: '4G Cat.1',
+  TCP: 'TCP 直连', SLE: '星闪 SLE', CAT1: '4G Cat.1', NONE: '无无线模组',
   DISABLED: '关闭 / 未配置', UNKNOWN: '待查询两组状态', CONFLICT: 'TCP 与无线同时启用',
 }
 const runningCommunicationMode = computed(() => communicationModeLabels[maintenance.communicationMode.run])
@@ -412,7 +412,7 @@ watch(
   (snapshot) => {
     if (!snapshot) return
     wireless.value = {
-      mode: snapshot.fields.SAVED === 'CAT1' ? 'CAT1' : 'SLE',
+      mode: snapshot.fields.SAVED === 'CAT1' || snapshot.fields.SAVED === 'NONE' ? snapshot.fields.SAVED : 'SLE',
       reportSeconds: snapshot.fields.REPORT_RAW || wireless.value.reportSeconds,
     }
   }
@@ -762,11 +762,11 @@ onMounted(() => {
           <div class="editor-card">
             <div class="section-heading compact"><div><span class="section-kicker">WIRELESS OWNER · EEPROM 96..127</span><h2>无线承载与报告周期</h2></div><button class="button small" :disabled="!maintenanceReady || maintenance.isBusy" @click="query('wireless')"><RefreshCw :size="13" /> 查询</button></div>
             <div class="form-grid">
-              <label class="form-field"><span>下次启动无线承载</span><select v-model="wireless.mode"><option value="SLE">SLE</option><option value="CAT1">Cat.1 / MQTT</option></select><small>选择无线模式会同时关闭 TCP 启动开关；保存后重启生效。</small></label>
+              <label class="form-field"><span>下次启动无线承载</span><select v-model="wireless.mode"><option value="SLE">SLE</option><option value="CAT1">Cat.1 / MQTT</option><option value="NONE">无无线模组</option></select><small>保存后重新上电生效。</small></label>
               <label class="form-field"><span>报告周期原始值</span><input v-model="wireless.reportSeconds" class="mono" inputmode="numeric"><small>0..255；设备同时回显换算后的 REPORT_SEC。</small></label>
             </div>
-            <p class="warning-box">星闪、4G、TCP 直连三种模式互斥。保存无线模式会关闭 TCP；保存参数或上报周期不会切换模式。工具同时回读两组状态，保存后仍需安全重启并重新查询；更换无线模组必须断电。</p>
-            <div class="debug-actions"><button class="button danger-outline" :disabled="!maintenanceReady || maintenance.isBusy" @click="requestWrite('确认保存无线承载模式', '将保存目标无线模式，并关闭 TCP 启动开关，保留 TCP 地址和端口。当前通道继续运行，安全重启后生效；工具会回读无线与 TCP 两组保存值。', () => buildWirelessModeCommand(wireless.mode))"><Radio :size="14" /> 保存承载模式</button><button class="button secondary" :disabled="!maintenanceReady || maintenance.isBusy" @click="requestWrite('确认更新无线报告周期', '仅更新无线公共记录；工具会在 ACK 后读取 SHOW 复核保存值。', () => buildWirelessReportCommand(wireless.reportSeconds))"><Save :size="14" /> 更新报告周期</button></div>
+            <p class="warning-box">选择星闪或 4G 会关闭 Edge TCP。选择无无线模组时保留 Edge 设置；仅使用 Modbus TCP 时请关闭 Edge。</p>
+            <div class="debug-actions"><button class="button danger-outline" :disabled="!maintenanceReady || maintenance.isBusy" @click="requestWrite('确认保存无线承载模式', '所选设置将在重新上电后生效。选择星闪或 4G 将关闭 Edge TCP；选择无无线模组将保留 Edge 开关。', () => buildWirelessModeCommand(wireless.mode))"><Radio :size="14" /> 保存承载模式</button><button class="button secondary" :disabled="!maintenanceReady || maintenance.isBusy" @click="requestWrite('确认更新无线报告周期', '仅更新无线公共记录；工具会在 ACK 后读取 SHOW 复核保存值。', () => buildWirelessReportCommand(wireless.reportSeconds))"><Save :size="14" /> 更新报告周期</button></div>
           </div>
           <div class="snapshot-card">
             <h3>RUN / SAVED 与链路状态</h3>
@@ -807,10 +807,10 @@ onMounted(() => {
               <label class="form-field"><span>服务端 IPv4</span><input v-model="edge.serverIp" class="mono" placeholder="192.168.30.100"><small>固件仅接受首段 1..223、且不是 127 的单播地址</small></label>
               <label class="form-field"><span>服务端端口</span><input v-model="edge.port" class="mono" inputmode="numeric" placeholder="9000"><small>1..65535</small></label>
             </div>
-            <label class="toggle-field"><input v-model="edge.enabled" type="checkbox"><span><strong>下次启动使用 TCP 直连（关闭无线）</strong><small>取消后使用已保存的星闪或 4G 模式；服务端地址与端口保留。</small></span></label>
+            <label class="toggle-field"><input v-model="edge.enabled" type="checkbox"><span><strong>下次启动使用 TCP 直连（关闭无线）</strong><small>取消后使用已保存的无线模组设置；服务端地址与端口保留。</small></span></label>
             <p class="info-box">当前 UART1 使用单条 <code>@CFG,EDGE,SET</code> 原子保存 IP、端口与开关。固件即使保存为 disabled，也要求提供非零端口和可用单播地址；保存后须安全重启；TCP 模式期间无线不上报、不接收控制，TCP 断线也不会自动切到无线。</p>
             <p class="warning-box">ONLINE=1 只表示固件 TCP 客户端已上线；不代表网关已路由、下行已执行或现场业务验收通过。</p>
-            <button class="button danger-outline" :disabled="!maintenanceReady || maintenance.isBusy" @click="requestWrite('确认保存 Edge TCP 配置', edge.enabled ? '将保存 TCP 直连选择，重启后关闭星闪和 4G。当前通道继续运行；工具会同时回读无线与 TCP 状态。' : '将关闭 TCP 启动开关，重启后使用已保存的星闪或 4G 模式。TCP 地址和端口保留；工具会同时回读两组状态。', () => buildEdgeTcpCommand(edge))"><Save :size="14" /> 保存 Edge TCP 配置</button>
+            <button class="button danger-outline" :disabled="!maintenanceReady || maintenance.isBusy" @click="requestWrite('确认保存 Edge TCP 配置', edge.enabled ? '将保存 TCP 直连选择，重启后关闭星闪和 4G。当前通道继续运行；工具会同时回读无线与 TCP 状态。' : '将关闭 TCP 启动开关，重启后使用已保存的无线模组设置。TCP 地址和端口保留；工具会同时回读两组状态。', () => buildEdgeTcpCommand(edge))"><Save :size="14" /> 保存 Edge TCP 配置</button>
           </div>
           <div class="snapshot-card">
             <h3>RUN / SAVED 与客户端状态</h3>
