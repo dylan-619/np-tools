@@ -1,4 +1,4 @@
-# NP-Tools 工业硬件产品调试与配置平台 (v1.1.3)
+# NP-Tools 工业硬件产品调试与配置平台 (v1.1.4)
 
 > 基于 **Tauri v2 + Rust + Vue 3 (Vite + TypeScript) + Pinia + ECharts** 构建的高性能、跨平台（Windows / macOS）现代化工业硬件调试与产线生产配置工具。
 
@@ -115,7 +115,7 @@ pnpm tauri build
 
 #### 打包输出产物路径：
 编译完成后，可在以下路径获取独立的 Windows 安装程序：
-- **NSIS 一键安装包**：`src-tauri\target\release\bundle\nsis\NP-Tools_1.1.3_x64-setup.exe`
+- **NSIS 一键安装包**：`src-tauri\target\release\bundle\nsis\NP-Tools_1.1.4_x64-setup.exe`
 - **单文件便携可执行程序**：`src-tauri\target\release\np-tools.exe`
 
 ---
@@ -204,3 +204,10 @@ np-tools/
 ### 写入弹窗轮询交互（2026-11-23，v1.1.3）
 
 修复“触发一次”和“确认写入”随后台身份查询反复禁用、闪烁及难以点击的问题。查询进行中保留已验证身份，查询失败仍立即上锁；点击后继续等待在途轮询、重新预检与核对许可，再单次提交。命令、BOOL、U32、FLOAT、掉电保持参数及 HOLD 阻断回归通过，协议测试 126/126；实际浏览器使用离线模拟设备验证，没有向真实控制器写入。
+
+### v1.1.4（2026-12-01）
+
+- KZ3 增加“无无线模组”配置与运行状态展示。选择 NONE 时保留 Edge TCP 开关；仅使用 Modbus TCP 时需关闭 Edge。
+- SJZ 终端增加网口配置回显、F411/F412 能力识别、关闭主动上报与模块状态回读；上报方式切换集中到网络参数上方。
+- Modbus TCP 支持虚拟 Unit 250，RTU 继续限制从站地址为 1..247。
+- 补充控制器与数据采集终端操作手册。推送 `v1.1.4` 标签后，由 GitHub Actions 构建 Windows、macOS Apple Silicon 和 macOS Intel 安装包。
