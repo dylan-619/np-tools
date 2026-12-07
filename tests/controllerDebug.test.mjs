@@ -1736,6 +1736,49 @@ test('KZ3 YAML不把字符串布尔值、非有限数或循环引用静默改成
   assert.throws(() => deserializeProjectIoYaml('schema: kz3-project-io/v3\nproject: &p {future: *p}'), /循环/)
 })
 
+test('KZ3 星闪批量写入保留用户地址，支持 SN 自动模式和手动避让地址', () => {
+  const candidate = { address: '2', name: 'JY_2', apid: '1', power: '8', maxPower: '8', mode: '0' }
+  for (const address of ['0', '2', '17', '2047']) {
+    assert.equal(protocol.buildSleInitCommand({ ...candidate, address }),
+      `@CFG,SLE,INIT,${address},JY_2,1,8,8,0`)
+  }
+  assert.equal(protocol.buildSleInitCommand({ ...candidate, address: '0002' }),
+    '@CFG,SLE,INIT,2,JY_2,1,8,8,0')
+  for (const address of ['', '-1', '2048', '2.5', '2e1', 'NaN', '2,3']) {
+    assert.throws(() => protocol.buildSleInitCommand({ ...candidate, address }), /SLE.*地址/)
+  }
+})
+
+test('KZ3 星闪维护白名单接受合法手动地址并拦截越界或字段注入', () => {
+  for (const address of ['0', '2', '2047']) {
+    for (const command of [`@CFG,SLE,ADDR,${address}`, `@CFG,SLE,INIT,${address},JY_2,1,8,8,0`]) {
+      assert.equal(protocol.validateKz3Command(command), command)
+    }
+  }
+  for (const address of ['-1', '2048', '2.5', '2e1', '', '2,3']) {
+    assert.throws(() => protocol.validateKz3Command(`@CFG,SLE,ADDR,${address}`))
+    assert.throws(() => protocol.validateKz3Command(`@CFG,SLE,INIT,${address},JY_2,1,8,8,0`))
+  }
+  assert.throws(() => protocol.validateKz3Command('@CFG,SLE,INIT,2,JY_2,2,8,8,0'))
+})
+
+test('KZ3 星闪地址由有效 SN 后四位回填，已保存的手动地址优先', () => {
+  const identity = { SN: '020300000002', ADDR: '2', VALID: '1' }
+  const reply = protocol.parseKz3ProtocolLine('OK,SLE,ADDR=2,CFG_ADDR=0,NAME=JY_2,APID=1,PWR=8,MAXPWR=8,MODE=0,VALID=1,READY=1')
+  assert.equal(protocol.resolveSleAddressCandidate(identity, reply.fields), '2')
+  assert.equal(protocol.resolveSleAddressCandidate(identity, { ...reply.fields, CFG_ADDR: '17' }), '17')
+  assert.equal(protocol.resolveSleAddressCandidate(identity, {}), '2')
+  assert.equal(protocol.resolveSleAddressCandidate({}, reply.fields), '2')
+  assert.equal(protocol.resolveSleAddressCandidate({ SN: '020325081002', VALID: '1' }, {}), '1002')
+  assert.equal(protocol.resolveSleAddressCandidate({ SN: '020325082047', VALID: '1' }, {}), '2047')
+  for (const SN of ['020300000000', '020300002048', '02030000002', '030300000002', 'invalid']) {
+    assert.equal(protocol.resolveSleAddressCandidate({ SN, VALID: '1' }, {}), '0')
+  }
+  assert.equal(protocol.resolveSleAddressCandidate({ ...identity, VALID: '0' }, {}), '0')
+  assert.equal(protocol.resolveSleAddressCandidate({}, { ADDR: '2', CFG_ADDR: '17', VALID: '0' }), '0')
+  assert.equal(protocol.resolveSleAddressCandidate(identity, { ADDR: '9999', CFG_ADDR: '9999', VALID: '1' }), '2')
+})
+
 test('KZ3 三种通信模式按 TCP 开关单选，保留无线记录不等于无线正在运行', () => {
   assert.equal(protocol.getCommunicationMode({ RUN: 'DISABLED', SAVED: 'SLE', PORT: '0' },
     { VALID: '1', RUN_ENABLE: '1', SAVED_ENABLE: '1', ONLINE: '0' }, 'run'), 'TCP')

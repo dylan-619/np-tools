@@ -16,7 +16,7 @@ export const KZ3_UART_CONFIG = Object.freeze({
   flowControl: 'none',
 })
 
-export const KZ3_SLE_FIXED_ADDRESS = '0'
+export const KZ3_SLE_AUTO_ADDRESS = '0'
 export const KZ3_SLE_FIXED_APID = '1'
 export const KZ3_UART_MAX_COMMAND_BYTES = 766
 
@@ -121,6 +121,12 @@ function isAllowedEdgeTcpCommand(command: string): boolean {
   }
 }
 
+function isAllowedSleAddressCommand(command: string): boolean {
+  const match = /^@CFG,SLE,ADDR,(\d+)$/.exec(command) ||
+    /^@CFG,SLE,INIT,(\d+),[^,]*,1,[^,]+,[^,]+,[^,]+$/.exec(command)
+  return match !== null && Number(match[1]) <= 2047
+}
+
 function isAllowedCommand(command: string): boolean {
   return (
     Object.values(KZ3_QUERY_COMMANDS).includes(command) ||
@@ -131,11 +137,10 @@ function isAllowedCommand(command: string): boolean {
     /^@CFG,SYS,SN,\d{12}$/.test(command) ||
     /^@CFG,ETH,(IP|MASK|GW|PORT),[^,]+$/.test(command) ||
     /^@CFG,ETH,INIT,[^,]+,[^,]+,[^,]+,\d+$/.test(command) ||
-    command === `@CFG,SLE,ADDR,${KZ3_SLE_FIXED_ADDRESS}` ||
+    isAllowedSleAddressCommand(command) ||
     command === `@CFG,SLE,APID,${KZ3_SLE_FIXED_APID}` ||
     /^@CFG,SLE,(PWR|MAXPWR|MODE),[^,]+$/.test(command) ||
     command.startsWith('@CFG,SLE,NAME,') ||
-    /^@CFG,SLE,INIT,0,[^,]*,1,[^,]+,[^,]+,[^,]+$/.test(command) ||
     command === '@CFG,WIRELESS,SHOW' ||
     /^@CFG,WIRELESS,MODE,(SLE|CAT1|NONE|1|2|3)$/.test(command) ||
     /^@CFG,WIRELESS,REPORT,(?:0|[1-9]\d{0,2})$/.test(command) && Number(command.split(',')[3]) <= 255 ||
@@ -325,13 +330,39 @@ function normalizePower(value: string): string {
   return String(power)
 }
 
+export function normalizeSleAddress(value: string): string {
+  return normalizeUint(value, 0, 2047, 'SLE 地址')
+}
+
+/** 已保存的显式地址优先；自动模式回填有效 SN 后四位，无身份快照时使用实际地址。 */
+export function resolveSleAddressCandidate(
+  identity: Record<string, string>,
+  sle: Record<string, string>
+): string {
+  const positiveAddress = (value: string | undefined): string | null => {
+    if (!value || !/^\d+$/.test(value)) return null
+    const address = Number(value)
+    return address >= 1 && address <= 2047 ? String(address) : null
+  }
+  if (sle.VALID === '1') {
+    const configured = positiveAddress(sle.CFG_ADDR)
+    if (configured) return configured
+  }
+  if (identity.VALID === '1' && /^0203\d{8}$/.test(identity.SN || '')) {
+    const derived = positiveAddress(identity.SN.slice(-4))
+    if (derived) return derived
+  }
+  return (sle.VALID === '1' ? positiveAddress(sle.ADDR) : null) || KZ3_SLE_AUTO_ADDRESS
+}
+
 export function buildSleInitCommand(candidate: Kz3SleCandidate): string {
+  const address = normalizeSleAddress(candidate.address)
   const name = normalizeSleName(candidate.name)
   const power = normalizePower(candidate.power)
   const maxPower = normalizeUint(candidate.maxPower, 1, 8, 'SLE 最大功率')
   const mode = normalizeUint(candidate.mode, 0, 0, 'SLE 工作模式')
   return validateKz3Command(
-    `@CFG,SLE,INIT,${KZ3_SLE_FIXED_ADDRESS},${name},${KZ3_SLE_FIXED_APID},${power},${maxPower},${mode}`
+    `@CFG,SLE,INIT,${address},${name},${KZ3_SLE_FIXED_APID},${power},${maxPower},${mode}`
   )
 }
 

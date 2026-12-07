@@ -49,10 +49,12 @@ import {
   buildSleInitCommand,
   buildWirelessModeCommand,
   buildWirelessReportCommand,
-  KZ3_SLE_FIXED_ADDRESS,
+  KZ3_SLE_AUTO_ADDRESS,
   KZ3_SLE_FIXED_APID,
   KZ3_UART_CONFIG,
   redactKz3Command,
+  normalizeSleAddress,
+  resolveSleAddressCandidate,
   sleConfirmationLevel,
 } from '../../../utils/kz3UartProtocol'
 
@@ -74,7 +76,7 @@ const ethernet = ref<Kz3EthernetCandidate>({
   port: '8080',
 })
 const sle = ref<Kz3SleCandidate>({
-  address: KZ3_SLE_FIXED_ADDRESS,
+  address: KZ3_SLE_AUTO_ADDRESS,
   name: 'KZ3-CTRL',
   apid: KZ3_SLE_FIXED_APID,
   power: '5',
@@ -84,6 +86,15 @@ const sle = ref<Kz3SleCandidate>({
 const wireless = ref<Kz3WirelessCandidate>({
   mode: 'SLE',
   reportSeconds: '15',
+})
+const sleAddressEdited = ref(false)
+const sleAddressError = computed(() => {
+  try {
+    normalizeSleAddress(sle.value.address)
+    return ''
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error)
+  }
 })
 const cat1 = ref<Kz3Cat1Candidate>({
   apn: '',
@@ -207,7 +218,9 @@ function formatTime(iso: string) {
 
 async function query(group: Kz3ConfigGroup) {
   try {
-    const groups: Kz3ConfigGroup[] = group === 'wireless' || group === 'edge' ? ['wireless', 'edge'] : [group]
+    const groups: Kz3ConfigGroup[] = group === 'sle'
+      ? ['system', 'sle']
+      : group === 'wireless' || group === 'edge' ? ['wireless', 'edge'] : [group]
     for (const queryGroup of groups) {
       const result = await maintenance.runQuery(queryGroup)
       if (result.status !== 'ok') {
@@ -215,7 +228,9 @@ async function query(group: Kz3ConfigGroup) {
         return
       }
     }
-    showMessage(groups.length === 2 ? '无线与 TCP 状态已同时读取' : `${sections.find((item) => item.id === group)?.label}查询完成`)
+    showMessage(group === 'sle'
+      ? '生产 SN 与星闪配置已读取，地址已回填'
+      : groups.length === 2 ? '无线与 TCP 状态已同时读取' : `${sections.find((item) => item.id === group)?.label}查询完成`)
   } catch (error) {
     showMessage(String(error), true)
   }
@@ -393,18 +408,30 @@ watch(
 )
 
 watch(
+  () => [maintenance.snapshots.system, maintenance.snapshots.sle] as const,
+  ([identity, snapshot], previous) => {
+    // 单独刷新 SN 不覆盖尚未提交的手动地址；主动查询 SLE 时按设备现值重新回填。
+    if (sleAddressEdited.value && snapshot === previous?.[1]) return
+    sle.value.address = resolveSleAddressCandidate(identity?.fields || {}, snapshot?.fields || {})
+    sleAddressEdited.value = false
+  },
+  { immediate: true }
+)
+
+watch(
   () => maintenance.snapshots.sle,
   (snapshot) => {
     if (!snapshot) return
     sle.value = {
-      address: KZ3_SLE_FIXED_ADDRESS,
+      address: sle.value.address,
       name: snapshot.fields.NAME ?? sle.value.name,
       apid: KZ3_SLE_FIXED_APID,
       power: snapshot.fields.PWR || sle.value.power,
       maxPower: snapshot.fields.MAXPWR || sle.value.maxPower,
       mode: snapshot.fields.MODE || sle.value.mode,
     }
-  }
+  },
+  { immediate: true }
 )
 
 watch(
@@ -737,14 +764,14 @@ onMounted(() => {
           <div class="editor-card">
             <div class="section-heading compact"><div><span class="section-kicker">SLE OWNER · EEPROM 64..95</span><h2>星闪 SLE 配置</h2></div><button class="button small" :disabled="!maintenanceReady || maintenance.isBusy" @click="query('sle')"><RefreshCw :size="13" /> 查询</button></div>
             <div class="form-grid three">
-              <label class="form-field"><span>配置地址</span><input :value="KZ3_SLE_FIXED_ADDRESS" class="mono" disabled><small>KZ3 控制器固定为 0，由有效 SN 派生</small></label>
+              <label class="form-field"><span>星闪地址</span><input v-model="sle.address" class="mono" inputmode="numeric" :aria-invalid="Boolean(sleAddressError)" :aria-describedby="sleAddressError ? 'sle-address-hint sle-address-error' : 'sle-address-hint'" @input="sleAddressEdited = true"><small id="sle-address-hint">默认回填 SN 后四位；可输入 1..2047 避免冲突，0 表示跟随 SN。</small><small v-if="sleAddressError" id="sle-address-error" class="warning-text" role="alert">{{ sleAddressError }}</small></label>
               <label class="form-field wide"><span>网络名</span><input v-model="sle.name" maxlength="16" class="mono"><small>最多 16 B 可打印 ASCII，批量 INIT 禁止逗号</small></label>
               <label class="form-field"><span>APID</span><input :value="KZ3_SLE_FIXED_APID" class="mono" disabled><small>KZ3 控制器固定为 1</small></label>
               <label class="form-field"><span>PWR</span><input v-model="sle.power" class="mono"><small>-127..20 或 127</small></label>
               <label class="form-field"><span>MAXPWR</span><input v-model="sle.maxPower" class="mono"><small>1..8</small></label>
               <label class="form-field"><span>MODE</span><input v-model="sle.mode" class="mono" disabled><small>现行仅 0</small></label>
             </div>
-            <button class="button danger-outline" :disabled="!maintenanceReady || maintenance.isBusy" @click="requestWrite('确认写入星闪配置', '固件会保存本地记录并请求模组重配置；OK 不等于无线链路已可用。', () => buildSleInitCommand(sle))"><Radio :size="14" /> 写入并请求模组重配置</button>
+            <button class="button danger-outline" :disabled="!maintenanceReady || maintenance.isBusy || Boolean(sleAddressError)" @click="requestWrite('确认写入星闪配置', '固件会保存本地记录并请求模组重配置；OK 不等于无线链路已可用。', () => buildSleInitCommand(sle))"><Radio :size="14" /> 写入并请求模组重配置</button>
           </div>
           <div class="snapshot-card">
             <h3>四层生效判定</h3>
@@ -754,7 +781,7 @@ onMounted(() => {
               <li :class="{ done: isOne('sle', 'MAC_VALID') }"><span>3</span><div><strong>MAC 已确认</strong><small class="mono">{{ field('sle', 'MAC') }}</small></div></li>
               <li :class="{ done: isOne('sle', 'CFG_APPLIED') }"><span>4</span><div><strong>本轮 AT 参数确认</strong><small>ADDR {{ field('sle', 'AT_ADDR') }} · NAME {{ field('sle', 'AT_NAME') }} · PWR {{ field('sle', 'AT_PWR') }}</small></div></li>
             </ol>
-            <div class="sle-facts"><span>实际地址 <strong>{{ field('sle', 'ADDR') }}</strong></span><span>配置地址 <strong>{{ field('sle', 'CFG_ADDR') }}</strong></span><span>APID <strong>{{ field('sle', 'APID') }}</strong></span><span>上报周期 <strong>{{ field('sle', 'RPT_SEC') }}s</strong></span></div>
+            <div class="sle-facts"><span>实际地址 <strong>{{ field('sle', 'ADDR') }}</strong></span><span>已保存地址 <strong>{{ field('sle', 'CFG_ADDR') }}{{ field('sle', 'CFG_ADDR') === '0' ? '（跟随 SN）' : '' }}</strong></span><span>APID <strong>{{ field('sle', 'APID') }}</strong></span><span>上报周期 <strong>{{ field('sle', 'RPT_SEC') }}s</strong></span></div>
           </div>
         </section>
 
