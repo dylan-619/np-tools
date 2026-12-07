@@ -30,5 +30,14 @@ jobs:
       - name: Run unit tests
         run: pnpm run test:kz3-debug
 
+      - name: Run flashing workflow tests
+        run: pnpm run test:flash
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test flashing service
+        run: cargo test -p flash-service
+
       - name: Typecheck & Build
         run: pnpm run build

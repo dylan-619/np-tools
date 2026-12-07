@@ -15,7 +15,8 @@
     "lint": "eslint .",
     "test:protocol": "node --test tests/controllerDebug.test.mjs && node --test tests/controllerIecImport.test.mjs && node --test tests/sjzdProtocol.test.mjs && node --test tests/sjzdNetwork.test.mjs && node --test tests/mqttProtocol.test.mjs && node --test tests/modbusProtocol.test.mjs && node --test tests/sshSftpPaths.test.mjs && node --test tests/gatewayPointExcel.test.mjs && node --test tests/sjzdGatewayPointExcel.test.mjs",
     "test:kz3-debug": "pnpm test:protocol",
-    "test:kz3-iec": "node --test tests/controllerIecImport.test.mjs"
+    "test:kz3-iec": "node --test tests/controllerIecImport.test.mjs",
+    "test:flash": "node --test tests/flashBootloader.test.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.2.0",

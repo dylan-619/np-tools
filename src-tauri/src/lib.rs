@@ -294,6 +294,7 @@ async fn flash_start(
     profile_id: String,
     hex_path: String,
     probe_sn: Option<String>,
+    bootloader_confirmed: Option<bool>,
     on_progress: Channel<FlashProgressEvent>,
     flash_mgr: tauri::State<'_, Arc<FlashManager>>,
 ) -> Result<(), String> {
@@ -306,7 +307,16 @@ async fn flash_start(
     });
 
     let cancel_flag = flash_mgr.get_cancel_flag();
-    flash_service::execute_flash(&cli_path, &profile_id, &hex_path, probe_sn, tx, cancel_flag).await
+    flash_service::execute_flash(
+        &cli_path,
+        &profile_id,
+        &hex_path,
+        probe_sn,
+        bootloader_confirmed.unwrap_or(false),
+        tx,
+        cancel_flag,
+    )
+    .await
 }
 
 #[tauri::command]

@@ -30,6 +30,7 @@ static RE_DEVICE_ID: LazyLock<Regex> =
 static RE_DEVICE_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?im)Device\s*name\s*:\s*([^\r\n]+)").unwrap());
 
+const KZ3_BOOTLOADER_PROFILE_ID: &str = "kz3_f427_bootloader";
 const XTQ_APP_BASE: u32 = 0x0802_0000;
 const XTQ_MANIFEST_SIZE: usize = 64;
 const XTQ_MANIFEST_MAGIC: u32 = 0x4251_5458;
@@ -111,9 +112,9 @@ const FLASH_PROFILES: &[FlashProfileDefinition] = &[
     },
     FlashProfileDefinition {
         id: "kz3_f427_app",
-        label: "KZ3 控制器 · F427 APP",
+        label: "KZ3 控制器 · STM32F427",
         mcu: "STM32F427VGT6 / Device ID 0x419",
-        image_kind: "应用 HEX",
+        image_kind: "Base 固件 HEX",
         flash_start: XTQ_APP_BASE,
         flash_end_exclusive: 0x0808_0000,
         expected_device_id: 0x419,
@@ -121,7 +122,21 @@ const FLASH_PROFILES: &[FlashProfileDefinition] = &[
         main_sram_end: 0x2003_0000,
         supports_ccm_sram: true,
         supports_sjzd_sn_pipeline: false,
-        safety_note: "仅接受 0x08020000..0x0807FFFF 的带地址 APP HEX，不覆盖既有 Bootloader。",
+        safety_note: "仅接受 0x08020000..0x0807FFFF 的带地址 Base HEX，保留 Bootloader 和工程区。",
+    },
+    FlashProfileDefinition {
+        id: KZ3_BOOTLOADER_PROFILE_ID,
+        label: "KZ3 控制器 · F427 Bootloader",
+        mcu: "STM32F427VGT6 / Device ID 0x419",
+        image_kind: "Bootloader 引导程序 HEX",
+        flash_start: 0x0800_0000,
+        flash_end_exclusive: 0x0802_0000,
+        expected_device_id: 0x419,
+        expected_manifest_target: None,
+        main_sram_end: 0x2003_0000,
+        supports_ccm_sram: true,
+        supports_sjzd_sn_pipeline: false,
+        safety_note: "仅接受 0x08000000..0x0801FFFF 的带地址 Bootloader HEX；将覆盖引导区，保留 Base 和工程区，不执行 Mass Erase。",
     },
 ];
 
@@ -834,12 +849,14 @@ async fn read_stream_lines<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
     }
 }
 
-/// Executes firmware flashing and streams progress events.
+/// 校验固定档案和目标 MCU 后执行分区写入、校验及复位，并推送进度。
+/// Bootloader 写入要求本次操作明确确认；不接受前端自定义地址范围或 Mass Erase。
 pub async fn execute_flash(
     cli_path: &str,
     profile_id: &str,
     hex_path: &str,
     probe_sn: Option<String>,
+    bootloader_confirmed: bool,
     progress_tx: mpsc::Sender<FlashProgressEvent>,
     cancel_flag: Arc<AtomicBool>,
 ) -> Result<(), String> {
@@ -859,6 +876,27 @@ pub async fn execute_flash(
             return Err(error);
         }
     };
+    let bootloader_error = if profile.id != KZ3_BOOTLOADER_PROFILE_ID {
+        None
+    } else if !bootloader_confirmed {
+        Some("烧录 Bootloader 将覆盖引导区，请先确认本次操作。")
+    } else if probe_sn.as_deref().unwrap_or("").trim().is_empty() {
+        Some("烧录 Bootloader 必须选择具体的 ST-Link 探针。")
+    } else {
+        None
+    };
+    if let Some(error) = bootloader_error {
+        let error = error.to_string();
+        let _ = progress_tx
+            .send(FlashProgressEvent {
+                state: "error".into(),
+                percent: 0,
+                message: error.clone(),
+                is_terminal: true,
+            })
+            .await;
+        return Err(error);
+    }
     let inspection = match inspect_flash_image(profile_id, hex_path) {
         Ok(inspection) => inspection,
         Err(error) => {
@@ -911,6 +949,19 @@ pub async fn execute_flash(
         return Err(target.message);
     }
 
+    // MCU 核验可能耗时；取消后不得再启动实际写入进程。
+    if cancel_flag.load(Ordering::SeqCst) {
+        let error = "用户已取消烧录任务".to_string();
+        let _ = progress_tx
+            .send(FlashProgressEvent {
+                state: "error".into(),
+                percent: 3,
+                message: error.clone(),
+                is_terminal: true,
+            })
+            .await;
+        return Err(error);
+    }
     let conn_str = build_connection_string(probe_sn.as_deref());
 
     let _ = progress_tx
@@ -1064,7 +1115,11 @@ pub async fn execute_flash(
             .send(FlashProgressEvent {
                 state: "success".into(),
                 percent: 100,
-                message: "固件烧录并校验成功，设备已复位运行！".into(),
+                message: if profile.id == KZ3_BOOTLOADER_PROFILE_ID {
+                    "Bootloader 烧录并校验成功，已发送设备复位；新板请继续选择 Base 固件完成烧录。".into()
+                } else {
+                    "固件烧录并校验成功，设备已复位运行！".into()
+                },
                 is_terminal: true,
             })
             .await;
@@ -1358,17 +1413,219 @@ mod tests {
         }
     }
 
+    #[test]
+    fn validates_kz3_bootloader_and_base_partition_boundaries() {
+        let profiles = list_product_profiles();
+        assert!(
+            profiles
+                .iter()
+                .any(|profile| profile.id == "kz3_f427_bootloader")
+        );
+        for (profile_id, start, extra, accepted) in [
+            ("kz3_f427_bootloader", 0x0800_0000, None, true),
+            (
+                "kz3_f427_bootloader",
+                0x0800_0000,
+                Some((0x0801_FFFF, 0xFF)),
+                true,
+            ),
+            (
+                "kz3_f427_bootloader",
+                0x0800_0000,
+                Some((0x0802_0000, 0xFF)),
+                false,
+            ),
+            ("kz3_f427_bootloader", 0x0802_0000, None, false),
+            ("kz3_f427_bootloader", 0x0808_0000, None, false),
+            ("kz3_f427_app", 0x0802_0000, Some((0x0807_FFFF, 0xFF)), true),
+            ("kz3_f427_app", 0x0800_0000, None, false),
+            (
+                "kz3_f427_app",
+                0x0802_0000,
+                Some((0x0808_0000, 0xFF)),
+                false,
+            ),
+        ] {
+            let profile = find_flash_profile(profile_id).unwrap();
+            assert_eq!(profile.expected_device_id, 0x419);
+            assert!(!profile.supports_sjzd_sn_pipeline);
+            let fixture = application_hex_fixture(start, 0x2003_0000, extra);
+            let result = inspect_parsed_image(
+                profile,
+                parse_ihex_bytes(&fixture).unwrap(),
+                "fixture.hex",
+                "fixture".into(),
+            );
+            assert_eq!(
+                result.is_ok(),
+                accepted,
+                "{profile_id}, 0x{start:08X}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_kz3_bootloader_invalid_vectors() {
+        let profile = find_flash_profile(KZ3_BOOTLOADER_PROFILE_ID).unwrap();
+        for (msp, reset) in [
+            (0x2004_0000u32, 0x0800_0009u32),
+            (0x2003_0000, 0x0800_0008),
+            (0x2003_0000, 0x0802_0001),
+        ] {
+            let mut parsed =
+                parse_ihex_bytes(&application_hex_fixture(0x0800_0000, msp, None)).unwrap();
+            for (offset, byte) in reset.to_le_bytes().into_iter().enumerate() {
+                parsed.memory.insert(0x0800_0004 + offset as u32, byte);
+            }
+            assert!(
+                inspect_parsed_image(profile, parsed, "fixture.hex", "fixture".into()).is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_bootloader_without_selected_probe_before_invoking_programmer() {
+        for probe_sn in [None, Some("   ".to_string())] {
+            let (tx, mut rx) = mpsc::channel(16);
+            let result = execute_flash(
+                "unused-cli",
+                KZ3_BOOTLOADER_PROFILE_ID,
+                "unused.hex",
+                probe_sn,
+                true,
+                tx,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .await;
+            assert!(result.unwrap_err().contains("必须选择具体的 ST-Link"));
+            assert!(rx.recv().await.unwrap().is_terminal);
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
-    async fn execute_flash_matches_sjzd_target_before_download_and_verifies_without_mass_erase() {
+    async fn rejects_invalid_bootloader_before_invoking_programmer() {
+        let directory = TestDirectory::new();
+        let hex_path = directory.0.join("wrong-partition.hex");
+        let cli_path = directory.0.join("must-not-be-launched");
+        std::fs::write(
+            &hex_path,
+            application_hex_fixture(0x0802_0000, 0x2003_0000, None),
+        )
+        .unwrap();
+        let (tx, mut rx) = mpsc::channel(16);
+        let result = execute_flash(
+            cli_path.to_str().unwrap(),
+            KZ3_BOOTLOADER_PROFILE_ID,
+            hex_path.to_str().unwrap(),
+            Some("TESTPROBE123".into()),
+            true,
+            tx,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+        assert!(result.unwrap_err().contains("必须从 0x08000000 起始"));
+        let event = rx.recv().await.unwrap();
+        assert_eq!(event.state, "error");
+        assert!(event.is_terminal);
+        assert!(rx.recv().await.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancels_kz3_bootloader_during_target_check_before_download() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = TestDirectory::new();
+        let cli_path = directory.0.join("fake-programmer");
+        let hex_path = directory.0.join("bootloader.hex");
+        let log_path = directory.0.join("invocations.txt");
+        std::fs::write(
+            &hex_path,
+            application_hex_fixture(0x0800_0000, 0x2003_0000, None),
+        )
+        .unwrap();
+        std::fs::write(
+            &cli_path,
+            r#"#!/bin/sh
+set -eu
+test_directory=${0%/*}
+printf '%s\n' "$@" >> "$test_directory/invocations.txt"
+printf 'Device ID : 0x419\nDevice name : test STM32\n'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli_path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, mut rx) = mpsc::channel(64);
+        let (result, events) = tokio::join!(
+            execute_flash(
+                cli_path.to_str().unwrap(),
+                KZ3_BOOTLOADER_PROFILE_ID,
+                hex_path.to_str().unwrap(),
+                Some("TESTPROBE123".into()),
+                true,
+                tx,
+                cancel.clone()
+            ),
+            async {
+                let mut events = Vec::new();
+                while let Some(event) = rx.recv().await {
+                    if event.message.starts_with("镜像校验通过") {
+                        cancel.store(true, Ordering::SeqCst);
+                    }
+                    events.push(event);
+                }
+                events
+            }
+        );
+        assert!(result.unwrap_err().contains("取消"));
+        assert!(
+            !std::fs::read_to_string(log_path)
+                .unwrap()
+                .lines()
+                .any(|arg| arg == "-d")
+        );
+        assert!(events.last().unwrap().is_terminal);
+        assert!(events.iter().all(|event| event.state != "success"));
+    }
+
+    #[test]
+    #[ignore = "set KZ3_BOOT_HEX and KZ3_BASE_HEX to inspect real release artifacts"]
+    fn validates_real_kz3_bootloader_base_hex_from_environment() {
+        let boot = std::env::var("KZ3_BOOT_HEX").expect("set KZ3_BOOT_HEX");
+        let base = std::env::var("KZ3_BASE_HEX").expect("set KZ3_BASE_HEX");
+        for (profile, path) in [(KZ3_BOOTLOADER_PROFILE_ID, &boot), ("kz3_f427_app", &base)] {
+            let inspection =
+                inspect_flash_image(profile, path).expect("released HEX must pass inspection");
+            assert!(inspection.validated);
+            println!(
+                "{profile}: {} bytes, 0x{:08X}..0x{:08X}, SHA-256 {}",
+                inspection.data_byte_count,
+                inspection.address_start,
+                inspection.address_end_inclusive,
+                inspection.file_sha256
+            );
+        }
+        assert!(inspect_flash_image(KZ3_BOOTLOADER_PROFILE_ID, &base).is_err());
+        assert!(inspect_flash_image("kz3_f427_app", &boot).is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn execute_flash_checks_confirmation_and_target_before_partition_write() {
         use std::os::unix::fs::PermissionsExt;
 
         let connection = "port=SWD mode=UR freq=4000 sn=TESTPROBE123";
-        for (profile_id, device_id, accepted) in [
-            ("sjzdv3_f411", 0x431, true),
-            ("sjzdv3_f411", 0x441, false),
-            ("sjzdv3_f412", 0x431, false),
-            ("sjzdv3_f412", 0x441, true),
+        for (profile_id, device_id, confirmed, accepted) in [
+            ("sjzdv3_f411", 0x431, false, true),
+            ("sjzdv3_f411", 0x441, false, false),
+            ("sjzdv3_f412", 0x431, false, false),
+            ("sjzdv3_f412", 0x441, false, true),
+            ("kz3_f427_app", 0x419, false, true),
+            ("kz3_f427_app", 0x413, false, false),
+            (KZ3_BOOTLOADER_PROFILE_ID, 0x419, false, false),
+            (KZ3_BOOTLOADER_PROFILE_ID, 0x419, true, true),
+            (KZ3_BOOTLOADER_PROFILE_ID, 0x413, true, false),
         ] {
             let directory = TestDirectory::new();
             let cli_path = directory.0.join("fake-programmer");
@@ -1410,6 +1667,7 @@ printf 'Device ID   : 0x{device_id:03X}\nDevice name : test STM32\n'
                     profile_id,
                     hex_path.to_str().unwrap(),
                     Some(" TESTPROBE123 ".into()),
+                    confirmed,
                     tx,
                     Arc::new(AtomicBool::new(false)),
                 ),
@@ -1421,6 +1679,15 @@ printf 'Device ID   : 0x{device_id:03X}\nDevice name : test STM32\n'
                 events.push(event);
             }
 
+            if profile_id == KZ3_BOOTLOADER_PROFILE_ID && !confirmed {
+                assert!(result.unwrap_err().contains("请先确认"));
+                assert!(
+                    !log_path.exists(),
+                    "unconfirmed Bootloader must not invoke CLI"
+                );
+                assert_eq!(events.last().unwrap().state, "error");
+                continue;
+            }
             let log = std::fs::read_to_string(&log_path).unwrap();
             let invocations: Vec<Vec<&str>> = log
                 .split("BEGIN\n")
@@ -1452,6 +1719,9 @@ printf 'Device ID   : 0x{device_id:03X}\nDevice name : test STM32\n'
                 );
                 assert_eq!(terminal.state, "success");
                 assert_eq!(terminal.percent, 100);
+                if profile_id == KZ3_BOOTLOADER_PROFILE_ID {
+                    assert!(terminal.message.contains("继续选择 Base"));
+                }
             } else {
                 let error = result.expect_err("cross-target ID must be rejected");
                 assert!(error.contains("已禁止烧录"), "{error}");

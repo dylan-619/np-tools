@@ -35,7 +35,8 @@ export async function flashStart(
   profileId: string,
   hexPath: string,
   probeSn?: string,
-  onProgress?: (event: FlashProgressEvent) => void
+  onProgress?: (event: FlashProgressEvent) => void,
+  bootloaderConfirmed = false
 ): Promise<void> {
   const channel = new Channel<FlashProgressEvent>()
   if (onProgress) {
@@ -46,6 +47,7 @@ export async function flashStart(
     profileId,
     hexPath,
     probeSn,
+    bootloaderConfirmed,
     onProgress: channel,
   })
 }

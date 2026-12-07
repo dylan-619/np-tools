@@ -10,8 +10,8 @@ import {
   Cpu,
   Trash2,
 } from 'lucide-vue-next'
-import { open } from '@tauri-apps/plugin-dialog'
-import { useFlashStore } from '../stores/flashStore'
+import { confirm, open } from '@tauri-apps/plugin-dialog'
+import { KZ3_BASE_PROFILE_ID, KZ3_BOOTLOADER_PROFILE_ID, useFlashStore } from '../stores/flashStore'
 import { useSerialStore } from '../stores/serialStore'
 import { useSjzdStore } from '../stores/sjzdStore'
 import CustomSelect from '../components/common/CustomSelect.vue'
@@ -22,6 +22,9 @@ const sjzd = useSjzdStore()
 
 const autoBurnSnAfterFlash = ref(false)
 const productionSn = ref('')
+const isConfirming = ref(false)
+const controlsLocked = computed(() => isConfirming.value || flash.isFlashing ||
+  flash.isInspectingImage || flash.isProbingTarget || flash.isProbing)
 const logTerminalRef = ref<HTMLElement | null>(null)
 
 const probeOptions = computed(() => {
@@ -32,11 +35,19 @@ const probeOptions = computed(() => {
 })
 
 const productProfileOptions = computed(() => {
-  return flash.productProfiles.map((profile) => ({
+  return flash.productProfiles.filter((profile) => profile.id !== KZ3_BOOTLOADER_PROFILE_ID).map((profile) => ({
     label: profile.label,
     value: profile.id,
   }))
 })
+
+const controllerImageOptions = computed(() => flash.productProfiles
+  .filter((profile) => [KZ3_BASE_PROFILE_ID, KZ3_BOOTLOADER_PROFILE_ID].includes(profile.id))
+  .map((profile) => ({
+    value: profile.id,
+    label: profile.id === KZ3_BOOTLOADER_PROFILE_ID
+      ? 'Bootloader 引导程序（新板 / 更换芯片）' : 'Base 固件（常规升级）',
+  })))
 
 const canUseSjzdSnPipeline = computed(
   () => flash.selectedProfile?.supportsSjzdSnPipeline === true
@@ -60,7 +71,7 @@ async function chooseHexFile() {
     const selected = await open({
       multiple: false,
       directory: false,
-      title: '选择待烧录的带地址 Intel HEX 文件',
+      title: flash.isBootloader ? '选择配套 Bootloader 的带地址 HEX 文件' : '选择待烧录的带地址 Intel HEX 文件',
       filters: [
         {
           name: 'Intel HEX 固件 (*.hex)',
@@ -70,7 +81,7 @@ async function chooseHexFile() {
     })
     if (selected && typeof selected === 'string') {
       flash.selectedHexPath = selected
-      localStorage.setItem('np_tools_last_hex', selected)
+      if (!flash.isBootloader) localStorage.setItem('np_tools_last_hex', selected)
     }
   } catch (err) {
     console.error('打开文件选择对话框失败:', err)
@@ -78,10 +89,28 @@ async function chooseHexFile() {
 }
 
 async function handleStartFlash() {
+  if (controlsLocked.value || !flash.canStartFlashing) return
+  const selection = [flash.selectedProfileId, flash.selectedHexPath, flash.selectedProbeSn, flash.toolInfo.cliPath]
   try {
-    await flash.startFlashing()
+    let bootloaderConfirmed = false
+    if (flash.isBootloader) {
+      isConfirming.value = true
+      bootloaderConfirmed = await confirm(
+        `即将覆盖 KZ3 STM32F427 的 Bootloader 引导区。请使用与 Base 配套的已发布镜像。\n\n文件：${flash.selectedHexPath}\nST-Link：${flash.selectedProbeSn || '默认首个探针'}\n\n保留 Base 和工程区；新板烧录完成后，还需切回 Base 固件继续烧录。`,
+        { title: '确认烧录 Bootloader', kind: 'warning', okLabel: '烧录 Bootloader', cancelLabel: '取消' }
+      )
+      if (!bootloaderConfirmed) return
+    }
+    if (selection.some((value, index) => value !==
+        [flash.selectedProfileId, flash.selectedHexPath, flash.selectedProbeSn, flash.toolInfo.cliPath][index])) {
+      flash.errorMsg = '烧录参数已变化，请重新审查并确认'
+      return
+    }
+    await flash.startFlashing(bootloaderConfirmed)
+  } catch (err) {
+    flash.errorMsg = `无法启动烧录：${err}`
   } finally {
-    flash.isFlashing = false
+    isConfirming.value = false
   }
 
   // Optional Production Pipeline: Flash -> Serial Connect -> Write SN
@@ -138,7 +167,7 @@ watch(canUseSjzdSnPipeline, (supported) => {
       <div class="actions-col">
         <button
           class="btn btn-secondary"
-          :disabled="flash.isProbing || flash.isFlashing"
+          :disabled="controlsLocked"
           @click="flash.probeTool()"
         >
           <RefreshCw :size="14" :class="{ spin: flash.isProbing }" />
@@ -194,30 +223,44 @@ watch(canUseSjzdSnPipeline, (supported) => {
         <div class="form-group span-2">
           <label>产品烧录档案（由后端固定维护）</label>
           <CustomSelect
-            v-model="flash.selectedProfileId"
+            v-model="flash.selectedProductId"
             :options="productProfileOptions"
             :placeholder="flash.productProfiles.length === 0 ? '正在加载受支持的产品档案...' : '选择产品档案'"
-            :disabled="flash.isFlashing || flash.productProfiles.length === 0"
+            :disabled="controlsLocked || flash.productProfiles.length === 0"
           />
           <p v-if="flash.selectedProfile" class="form-hint">
             {{ flash.selectedProfile.imageKind }} · {{ flash.selectedProfile.mcu }}
           </p>
         </div>
 
+        <div v-if="flash.isControllerProfile" class="form-group span-2">
+          <label id="controller-image-label">控制器烧录内容</label>
+          <CustomSelect
+            v-model="flash.selectedProfileId"
+            :options="controllerImageOptions"
+            :disabled="controlsLocked"
+            aria-labelledby="controller-image-label"
+          />
+          <p class="form-hint">
+            新板或更换芯片：先烧录配套 Bootloader，再选择 Base 固件烧录。日常升级选择 Base 固件。
+          </p>
+        </div>
+
         <!-- Target Hex File -->
         <div class="form-group span-2">
-          <label>目标固件文件（仅带地址 Intel HEX）</label>
+          <label for="flash-hex-path">{{ flash.isBootloader ? 'Bootloader 文件' : '目标固件文件' }}（仅带地址 Intel HEX）</label>
           <div class="input-with-button">
             <input
-              v-model="flash.selectedHexPath"
+              id="flash-hex-path"
+              v-model.trim="flash.selectedHexPath"
               type="text"
               placeholder="请选择或粘贴已发布的 .hex 绝对路径..."
               class="form-input mono-text"
-              :disabled="flash.isFlashing"
-            />
+              :disabled="controlsLocked"
+            >
             <button
               class="btn btn-secondary"
-              :disabled="flash.isFlashing"
+              :disabled="controlsLocked"
               @click="chooseHexFile"
             >
               <FolderOpen :size="15" />
@@ -237,7 +280,7 @@ watch(canUseSjzdSnPipeline, (supported) => {
             </span>
             <button
               class="btn btn-secondary"
-              :disabled="flash.isFlashing || flash.isInspectingImage || !flash.selectedHexPath || !flash.selectedProfileId"
+              :disabled="controlsLocked || !flash.selectedHexPath || !flash.selectedProfileId"
               @click="flash.inspectSelectedImage()"
             >
               <RefreshCw :size="14" :class="{ spin: flash.isInspectingImage }" />
@@ -257,7 +300,7 @@ watch(canUseSjzdSnPipeline, (supported) => {
             </span>
             <button
               class="btn btn-secondary"
-              :disabled="flash.isFlashing || flash.isProbingTarget || !flash.toolInfo.isAvailable || !flash.selectedProfileId"
+              :disabled="controlsLocked || !flash.toolInfo.isAvailable || !flash.selectedProfileId"
               @click="flash.probeSelectedTarget()"
             >
               <Cpu :size="14" />
@@ -272,8 +315,8 @@ watch(canUseSjzdSnPipeline, (supported) => {
           <CustomSelect
             v-model="flash.selectedProbeSn"
             :options="probeOptions"
-            :placeholder="flash.toolInfo.probes.length === 0 ? '未检测到 ST-Link 探针 (使用默认首个设备)' : '选择 ST-Link 探针'"
-            :disabled="flash.isFlashing || flash.toolInfo.probes.length === 0"
+            :placeholder="flash.toolInfo.probes.length === 0 ? (flash.isBootloader ? '请连接 ST-Link 并重新检测探针' : '未检测到 ST-Link 探针 (使用默认首个设备)') : '选择 ST-Link 探针'"
+            :disabled="controlsLocked || flash.toolInfo.probes.length === 0"
             mono
           />
         </div>
@@ -305,8 +348,8 @@ watch(canUseSjzdSnPipeline, (supported) => {
             <input
               v-model="autoBurnSnAfterFlash"
               type="checkbox"
-              :disabled="flash.isFlashing"
-            />
+              :disabled="controlsLocked"
+            >
             <span class="label-bold">产线一键流水线：固件烧录成功后自动通过串口写入 SN</span>
           </label>
 
@@ -320,8 +363,8 @@ watch(canUseSjzdSnPipeline, (supported) => {
                 maxlength="12"
                 placeholder="请输入 12 位纯数字序列号，开头不限"
                 class="form-input mono-text"
-                :disabled="flash.isFlashing"
-              />
+                :disabled="controlsLocked"
+              >
             </div>
           </div>
         </div>
@@ -332,11 +375,13 @@ watch(canUseSjzdSnPipeline, (supported) => {
         <button
           v-if="!flash.isFlashing"
           class="btn btn-flash-start"
-          :disabled="!flash.canStartFlashing || flash.isInspectingImage || flash.isProbingTarget"
+          :disabled="!flash.canStartFlashing || controlsLocked"
           @click="handleStartFlash"
         >
           <Flame :size="16" />
-          <span v-if="flash.progress.state === 'success'">重新执行安全 SWD 烧录 (Write + Verify)</span>
+          <span v-if="isConfirming">等待确认 Bootloader 烧录…</span>
+          <span v-else-if="flash.isBootloader">烧录 Bootloader（写入并校验）</span>
+          <span v-else-if="flash.progress.state === 'success'">重新执行安全 SWD 烧录 (Write + Verify)</span>
           <span v-else>执行安全 SWD 烧录 (Write + Verify)</span>
         </button>
 
@@ -347,6 +392,15 @@ watch(canUseSjzdSnPipeline, (supported) => {
         >
           <Square :size="16" />
           <span>取消烧录任务</span>
+        </button>
+      </div>
+    </div>
+
+    <div v-if="flash.isBootloader && flash.progress.state === 'success'" class="section-card">
+      <div class="card-body">
+        <p class="form-hint">Bootloader 已烧录并校验。新板还需烧录 Base 固件，才能进入应用。</p>
+        <button class="btn btn-secondary" :disabled="controlsLocked" @click="flash.selectedProfileId = KZ3_BASE_PROFILE_ID">
+          继续烧录 Base 固件
         </button>
       </div>
     </div>
@@ -409,7 +463,7 @@ watch(canUseSjzdSnPipeline, (supported) => {
             <span class="log-text">{{ log.text }}</span>
           </div>
           <div v-if="flash.flashLogs.length === 0" class="empty-log-hint">
-            准备就绪，点击【开始 SWD 硬件烧录】启动任务并捕获 CLI 实时输出...
+            选择产品和 HEX 文件，点击【校验镜像】，通过后开始烧录并查看输出。
           </div>
         </div>
       </div>

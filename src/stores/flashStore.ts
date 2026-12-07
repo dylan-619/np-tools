@@ -19,6 +19,8 @@ import type {
 
 const CLI_PATH_STORAGE_KEY = 'np_tools_flash_cli_path'
 const DEFAULT_PROFILE_ID = 'sjzdv3_f411'
+export const KZ3_BASE_PROFILE_ID = 'kz3_f427_app'
+export const KZ3_BOOTLOADER_PROFILE_ID = 'kz3_f427_bootloader'
 
 function loadPersistedCliPath(): string {
   if (typeof localStorage === 'undefined') return ''
@@ -102,23 +104,46 @@ export const useFlashStore = defineStore('flash', () => {
   const selectedProfile = computed(() =>
     productProfiles.value.find((profile) => profile.id === selectedProfileId.value)
   )
+  const isBootloader = computed(() => selectedProfileId.value === KZ3_BOOTLOADER_PROFILE_ID)
+  const isControllerProfile = computed(
+    () => isBootloader.value || selectedProfileId.value === KZ3_BASE_PROFILE_ID
+  )
+  const selectedProductId = computed({
+    get: () => isBootloader.value ? KZ3_BASE_PROFILE_ID : selectedProfileId.value,
+    set: (profileId: string) => { selectedProfileId.value = profileId },
+  })
   const isImageValidated = computed(
-    () => imageInspection.value?.validated === true && imageInspection.value.profileId === selectedProfileId.value
+    () => imageInspection.value?.validated === true &&
+      imageInspection.value.profileId === selectedProfileId.value &&
+      imageInspection.value.filePath === selectedHexPath.value
   )
   const canStartFlashing = computed(
-    () => Boolean(toolInfo.value.isAvailable && selectedProfile.value && selectedHexPath.value && isImageValidated.value)
+    () => Boolean(toolInfo.value.isAvailable && selectedProfile.value && selectedHexPath.value &&
+      isImageValidated.value && (!isBootloader.value || selectedProbeSn.value.trim()))
   )
 
   let logIdSeq = 0
 
+  // Base 与 Bootloader 使用不同分区，切换任务必须重新选择并审查镜像。
+  watch(selectedProfileId, () => {
+    selectedHexPath.value = ''
+  }, { flush: 'sync' })
+
   watch([selectedHexPath, selectedProfileId], () => {
     imageInspection.value = null
     targetInfo.value = null
-  })
+    if (!isFlashing.value) {
+      errorMsg.value = ''
+      progress.value = { state: 'idle', percent: 0, message: '等待准备烧录...', isTerminal: true }
+    }
+  }, { flush: 'sync' })
 
-  watch(selectedProbeSn, () => {
+  watch([selectedProbeSn, () => toolInfo.value.cliPath], () => {
     targetInfo.value = null
-  })
+    if (!isFlashing.value) {
+      progress.value = { state: 'idle', percent: 0, message: '等待准备烧录...', isTerminal: true }
+    }
+  }, { flush: 'sync' })
 
   function addLog(text: string, forceType?: FlashLogEntry['type']) {
     const cleaned = cleanLogText(text)
@@ -172,15 +197,19 @@ export const useFlashStore = defineStore('flash', () => {
       return null
     }
 
+    const profileId = selectedProfileId.value
+    const hexPath = selectedHexPath.value
     isInspectingImage.value = true
     errorMsg.value = ''
     imageInspection.value = null
     try {
-      const inspection = await flashInspectImage(selectedProfileId.value, selectedHexPath.value)
+      const inspection = await flashInspectImage(profileId, hexPath)
+      if (profileId !== selectedProfileId.value || hexPath !== selectedHexPath.value) return null
       imageInspection.value = inspection
       addLog(`[镜像审查] ${inspection.message}`, 'success')
       return inspection
     } catch (e: any) {
+      if (profileId !== selectedProfileId.value || hexPath !== selectedHexPath.value) return null
       errorMsg.value = `镜像审查未通过: ${e}`
       addLog(`[镜像审查] 拒绝：${e}`, 'error')
       return null
@@ -199,15 +228,17 @@ export const useFlashStore = defineStore('flash', () => {
       return null
     }
 
+    const cliPath = toolInfo.value.cliPath
+    const profileId = selectedProfileId.value
+    const probeSn = selectedProbeSn.value
+    const isCurrentTarget = () => cliPath === toolInfo.value.cliPath &&
+      profileId === selectedProfileId.value && probeSn === selectedProbeSn.value
     isProbingTarget.value = true
     errorMsg.value = ''
     targetInfo.value = null
     try {
-      const target = await flashProbeTarget(
-        toolInfo.value.cliPath,
-        selectedProfileId.value,
-        selectedProbeSn.value || undefined
-      )
+      const target = await flashProbeTarget(cliPath, profileId, probeSn || undefined)
+      if (!isCurrentTarget()) return null
       targetInfo.value = target
       addLog(`[目标核验] ${target.message}`, target.isCompatible ? 'success' : 'error')
       if (!target.isCompatible) {
@@ -215,6 +246,7 @@ export const useFlashStore = defineStore('flash', () => {
       }
       return target
     } catch (e: any) {
+      if (!isCurrentTarget()) return null
       errorMsg.value = `目标 MCU 核验失败: ${e}`
       addLog(`[目标核验] 失败：${e}`, 'error')
       return null
@@ -223,8 +255,12 @@ export const useFlashStore = defineStore('flash', () => {
     }
   }
 
-  async function startFlashing() {
-    if (!toolInfo.value.cliPath) {
+  let cancelRequested = false
+  let backendStarted = false
+
+  async function startFlashing(bootloaderConfirmed = false) {
+    if (isFlashing.value || isInspectingImage.value || isProbingTarget.value || isProbing.value) return
+    if (!toolInfo.value.isAvailable || !toolInfo.value.cliPath) {
       errorMsg.value = '未找到 STM32_Programmer_CLI 工具，请在设置中配置有效路径！'
       return
     }
@@ -236,61 +272,81 @@ export const useFlashStore = defineStore('flash', () => {
       errorMsg.value = '请先选择烧录产品档案！'
       return
     }
+    if (isBootloader.value && !bootloaderConfirmed) {
+      errorMsg.value = '烧录 Bootloader 将覆盖引导区，请先确认本次操作。'
+      return
+    }
 
-    const inspection = await inspectSelectedImage()
-    if (!inspection) return
-    const target = await probeSelectedTarget()
-    if (!target?.isCompatible) return
+    if (isBootloader.value && !selectedProbeSn.value.trim()) {
+      errorMsg.value = '烧录 Bootloader 必须选择具体的 ST-Link 探针。'
+      return
+    }
+
+    const request = {
+      cliPath: toolInfo.value.cliPath,
+      profileId: selectedProfileId.value,
+      hexPath: selectedHexPath.value,
+      probeSn: selectedProbeSn.value,
+    }
+    const checkRequest = () => {
+      if (cancelRequested) throw new Error('用户已取消烧录任务')
+      if (request.cliPath !== toolInfo.value.cliPath || request.profileId !== selectedProfileId.value ||
+          request.hexPath !== selectedHexPath.value || request.probeSn !== selectedProbeSn.value) {
+        throw new Error('烧录参数已变化，请重新审查并确认')
+      }
+    }
 
     isFlashing.value = true
+    cancelRequested = false
     errorMsg.value = ''
     flashLogs.value = []
     logIdSeq = 0
     progress.value = {
-      state: 'probing',
-      percent: 5,
-      message: '正在初始化烧录任务...',
-      isTerminal: false,
+      state: 'probing', percent: 0, message: '正在审查镜像并核验目标 MCU...', isTerminal: false,
     }
-    addLog(`正在启动 ${selectedProfile.value.label} 的 SWD 烧录任务 (Write + Verify)...`, 'cmd')
+    addLog(`正在启动 ${selectedProfile.value.label} · ${selectedProfile.value.imageKind} 的 SWD 烧录任务 (Write + Verify)...`, 'cmd')
 
     try {
+      const inspection = await inspectSelectedImage()
+      checkRequest()
+      if (!inspection?.validated) throw new Error(errorMsg.value || '镜像审查未通过')
+      const target = await probeSelectedTarget()
+      checkRequest()
+      if (!target?.isCompatible) throw new Error(errorMsg.value || '目标 MCU 核验未通过')
+
+      backendStarted = true
       await flashStart(
-        toolInfo.value.cliPath,
-        selectedProfileId.value,
-        selectedHexPath.value,
-        selectedProbeSn.value || undefined,
+        request.cliPath,
+        request.profileId,
+        request.hexPath,
+        request.probeSn || undefined,
         (event) => {
           progress.value = event
           addLog(event.message)
-          if (event.isTerminal) {
-            isFlashing.value = false
-          }
-        }
+        },
+        bootloaderConfirmed
       )
     } catch (e: any) {
       errorMsg.value = `烧录执行异常: ${e}`
-      addLog(`烧录执行异常: ${e}`, 'error')
+      addLog(errorMsg.value, 'error')
       progress.value = {
-        state: 'error',
-        percent: progress.value.percent,
-        message: `错误: ${e}`,
-        isTerminal: true,
+        state: 'error', percent: progress.value.percent, message: errorMsg.value, isTerminal: true,
       }
     } finally {
+      backendStarted = false
       isFlashing.value = false
     }
   }
 
   async function cancelFlashing() {
+    if (!isFlashing.value || cancelRequested) return
+    cancelRequested = true
+    addLog('用户已下发取消指令，等待当前任务退出', 'warn')
     try {
-      await flashCancel()
-      addLog('用户已下发取消指令', 'warn')
+      if (backendStarted) await flashCancel()
     } catch (e: any) {
       errorMsg.value = `取消异常: ${e}`
-      addLog(`取消异常: ${e}`, 'error')
-    } finally {
-      isFlashing.value = false
+      addLog(errorMsg.value, 'error')
     }
   }
 
@@ -309,6 +365,9 @@ export const useFlashStore = defineStore('flash', () => {
     productProfiles,
     selectedProfileId,
     selectedProfile,
+    selectedProductId,
+    isControllerProfile,
+    isBootloader,
     selectedHexPath,
     selectedProbeSn,
     imageInspection,
