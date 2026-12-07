@@ -372,10 +372,19 @@ watch(canUseSjzdSnPipeline, (supported) => {
 
       <!-- Action Button Row -->
       <div class="card-footer">
+        <p
+          v-if="!flash.isFlashing && flash.startDisabledReason"
+          id="flash-start-disabled-reason"
+          class="form-hint flash-start-hint"
+          role="status"
+        >
+          {{ flash.startDisabledReason }}
+        </p>
         <button
           v-if="!flash.isFlashing"
           class="btn btn-flash-start"
           :disabled="!flash.canStartFlashing || controlsLocked"
+          :aria-describedby="flash.startDisabledReason ? 'flash-start-disabled-reason' : undefined"
           @click="handleStartFlash"
         >
           <Flame :size="16" />
@@ -778,7 +787,16 @@ watch(canUseSjzdSnPipeline, (supported) => {
   background: #f7f9fb;
   border-top: 1px solid var(--border, #b9c5cf);
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.flash-start-hint {
+  flex: 1;
+  min-width: 200px;
+  margin: 0;
 }
 
 .btn-flash-start {

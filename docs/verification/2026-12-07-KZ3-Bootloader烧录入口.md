@@ -3,7 +3,7 @@
 - 当前任务：软件实现及隔离验证完成；通过新入口的实板烧录、原生系统对话框及启动验收待实板。
 - 日期：2026-12-07。
 - 仓库：`np-iot-products/np-tools`，分支 `main`。
-- 源码基线：`c5bd521249cb15c241f205ceeb828034ff37d6cc`；本次验证覆盖其上的未提交改动。
+- 源码基线：`c5bd521249cb15c241f205ceeb828034ff37d6cc`；首轮验证覆盖其上的功能变更，已提交为 `f19b5ba`；下述探针识别修复以该提交为基线。
 - 环境：macOS；Node `v24.0.0`、pnpm `10.33.0`、Rust/Cargo `1.96.0`。
 
 ## 实现范围与约束
@@ -62,3 +62,41 @@ cargo test -p flash-service --offline validates_real_kz3_bootloader_base_hex_fro
 6. 浏览器无控制台错误。临时模拟页面、文件及开发服务已清理。
 
 确认分支通过模拟 IPC 检查；未实测 macOS 原生对话框外观。未打新安装包、未通过新入口实际写入 Bootloader/Base，也未执行串口、屏幕或业务启动验收。此前固件任务中的实板结果不作为本工具新入口的烧录证据。
+
+
+## 追加：CubeProgrammer 2.24 探针枚举导致按钮禁用的修复
+
+用户截图中 HEX 已通过、MCU 已匹配，但探针选项为空。现场 CLI `2.24.0+st.1` 的只读命令 `-l stlink` 实际返回：
+
+```text
+ST-Link Probe 0 :
+   ST-LINK SN  : 0670FF505683655067233644
+   ST-LINK FW  : V2J48M35
+```
+
+旧解析器要求编号和 SN 在同一行，且未去除 ANSI 着色码，导致漏识别。Bootloader 要求指定探针，因而开始按钮禁用。截图右上角 SN 变化消息来自 `sjzdStore` 的串口设备身份识别，与该按钮的条件独立；本次未修改该设备身份保护。
+
+修复后解析 Probe 段及后续 SN，保留旧单行格式，并处理 ANSI、CRLF、stdout/stderr、重复记录及缺少 SN 的段。保留 Bootloader 必须指定探针的要求；唯一探针自动选中，多探针保持有效选择或等待用户选择，探针拔出后清除旧目标。界面在开始按钮旁显示禁用原因。
+
+新增模拟 CLI 回归在修复前复现 `实际列表为空 / 预期一个探针` 的失败，修复后通过。追加验证：
+
+| 检查 | 结果 |
+| --- | --- |
+| `pnpm test:flash` | 17/17 通过，包含“HEX/MCU 通过而探针为空”、单探针、多探针、探针拔出 |
+| `cargo test -p flash-service --offline` | 17 通过，3 个依赖外部文件或 USB 的测试默认忽略 |
+| `enumerates_real_stlink_from_environment --ignored --nocapture` | 修复后的服务真实返回 Probe 0 / `0670FF505683655067233644`，仅 USB 枚举 |
+| `pnpm test:protocol` | 167/167 通过 |
+| 定向 ESLint / `pnpm build` / `cargo check -p desktop --offline` | 通过，ESLint 无错误或警告，前端仍有既有大分包提示 |
+| `CARGO_NET_OFFLINE=true pnpm exec tauri build --debug --bundles app` | macOS 调试应用构建成功 |
+| `git diff --check` | 通过 |
+
+调试应用位于 `target/debug/bundle/macos/NP-Tools.app`，本轮已通过原生窗口实际验证：
+
+1. 交付烧录页识别并自动选中真实 ST-Link `0670FF505683655067233644`。
+2. 选择 KZ3 → Bootloader，填写用户截图中的 `build/KZ3_F427_BOOTLOADER_V4_0_0.hex`。
+3. 点击“校验镜像”，真实后端返回通过，数据范围 `0x08000000..0x08000303`。
+4. “烧录 Bootloader（写入并校验）”显示为启用的橙色按钮，原生可访问性状态也不再标记 disabled。
+
+本轮停在开始按钮已启用的状态，未点击实际烧录按钮、未触发原生确认框、未执行 MCU 连接/复位或写入，也未修改目标板程序。调试应用已打开供用户继续操作；未安装到系统应用目录，构建产物不提交。
+
+本轮原生离线审查的 Bootloader HEX SHA-256：`a4a3f7b255efe1597b4609a20f49761eab488d6824e203d7f5b2fbd94cfe67a9`。

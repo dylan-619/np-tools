@@ -225,3 +225,61 @@ test('写入阶段取消后等待后端退出，再解除参数锁定', { timeou
   assert.equal(store.progress.state, 'error')
   assert.match(store.progress.message, /取消/)
 })
+
+
+test('镜像和 MCU 已通过但探针为空时说明原因，枚举到唯一探针后可烧录', async t => {
+  const { store } = setup(t, {
+    flash_probe_tool: () => ({ isAvailable: true, cliPath: '/test/STM32_Programmer_CLI',
+      probes: [{ index: 0, serialNumber: 'DETECTED123', description: '实测格式探针' }] }),
+  })
+  store.selectedProfileId = BOOT
+  store.selectedHexPath = '/test/boot.hex'
+  store.selectedProbeSn = ''
+  await store.inspectSelectedImage()
+  await store.probeSelectedTarget()
+  assert.equal(store.targetInfo.isCompatible, true)
+  assert.equal(store.canStartFlashing, false)
+  assert.match(store.startDisabledReason, /尚未识别到 ST-Link/)
+  await store.probeTool()
+  assert.equal(store.selectedProbeSn, 'DETECTED123')
+  assert.equal(store.canStartFlashing, true)
+  assert.equal(store.startDisabledReason, '')
+})
+
+test('探针拔出后清除旧选择和 MCU 结果，Bootloader 不能沿用旧许可', async t => {
+  const { store } = setup(t, {
+    flash_probe_tool: () => ({ isAvailable: true, cliPath: '/test/STM32_Programmer_CLI', probes: [] }),
+  })
+  store.selectedProfileId = BOOT
+  store.selectedHexPath = '/test/boot.hex'
+  await store.inspectSelectedImage()
+  await store.probeSelectedTarget()
+  assert.equal(store.canStartFlashing, true)
+  await store.probeTool()
+  assert.equal(store.selectedProbeSn, '')
+  assert.equal(store.targetInfo, null)
+  assert.equal(store.canStartFlashing, false)
+  assert.match(store.startDisabledReason, /重新检测/)
+})
+
+test('多探针保留有效选择；没有有效选择时由用户选择，不默认换到其他设备', async t => {
+  const probes = [
+    { index: 0, serialNumber: 'FIRST123', description: '探针一' },
+    { index: 1, serialNumber: 'SECOND456', description: '探针二' },
+  ]
+  const { store } = setup(t, {
+    flash_probe_tool: () => ({ isAvailable: true, cliPath: '/test/STM32_Programmer_CLI', probes }),
+  })
+  store.selectedProfileId = BOOT
+  store.selectedHexPath = '/test/boot.hex'
+  store.selectedProbeSn = ''
+  await store.inspectSelectedImage()
+  await store.probeTool()
+  assert.equal(store.selectedProbeSn, '')
+  assert.equal(store.canStartFlashing, false)
+  assert.match(store.startDisabledReason, /请选择本次烧录/)
+  store.selectedProbeSn = 'SECOND456'
+  await store.probeTool()
+  assert.equal(store.selectedProbeSn, 'SECOND456')
+  assert.equal(store.canStartFlashing, true)
+})

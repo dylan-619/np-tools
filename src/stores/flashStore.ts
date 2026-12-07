@@ -117,10 +117,19 @@ export const useFlashStore = defineStore('flash', () => {
       imageInspection.value.profileId === selectedProfileId.value &&
       imageInspection.value.filePath === selectedHexPath.value
   )
-  const canStartFlashing = computed(
-    () => Boolean(toolInfo.value.isAvailable && selectedProfile.value && selectedHexPath.value &&
-      isImageValidated.value && (!isBootloader.value || selectedProbeSn.value.trim()))
-  )
+  const startDisabledReason = computed(() => {
+    if (!toolInfo.value.isAvailable || !toolInfo.value.cliPath) return '请先检测并配置 STM32CubeProgrammer 工具。'
+    if (!selectedProfile.value) return '请先选择产品烧录档案。'
+    if (!selectedHexPath.value) return '请先选择需要烧录的 HEX 文件。'
+    if (!isImageValidated.value) return '请先点击“校验镜像”，通过后可开始烧录。'
+    if (isBootloader.value && !selectedProbeSn.value.trim()) {
+      return toolInfo.value.probes.length === 0
+        ? '尚未识别到 ST-Link 探针，请点击“重新检测探针与工具”。'
+        : '请选择本次烧录使用的 ST-Link 探针。'
+    }
+    return ''
+  })
+  const canStartFlashing = computed(() => startDisabledReason.value === '')
 
   let logIdSeq = 0
 
@@ -165,8 +174,9 @@ export const useFlashStore = defineStore('flash', () => {
     try {
       const info = await flashProbeTool(customPath || customCliPath.value || undefined)
       toolInfo.value = info
-      if (info.probes.length > 0 && !selectedProbeSn.value) {
-        selectedProbeSn.value = info.probes[0].serialNumber
+      if (!info.probes.some((probe) => probe.serialNumber === selectedProbeSn.value)) {
+        // 唯一探针可自动选中；多探针由操作员选择，拔出后不保留旧目标。
+        selectedProbeSn.value = info.probes.length === 1 ? info.probes[0].serialNumber : ''
       }
     } catch (e: any) {
       errorMsg.value = `探测烧录工具失败: ${e}`
@@ -376,6 +386,7 @@ export const useFlashStore = defineStore('flash', () => {
     isProbingTarget,
     isImageValidated,
     canStartFlashing,
+    startDisabledReason,
     isFlashing,
     progress,
     flashLogs,

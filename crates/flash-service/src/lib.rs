@@ -14,8 +14,12 @@ use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
-static RE_PROBE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)ST-LINK\s+Probe\s+(\d+)\s+:\s*([0-9A-Za-z]+)").unwrap());
+static RE_PROBE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^ST-LINK\s+Probe\s+(\d+)\s*:\s*([0-9A-Za-z]+)?\s*$").unwrap()
+});
+
+static RE_PROBE_SN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^ST-LINK\s+SN\s*:\s*([0-9A-Za-z]+)\s*$").unwrap());
 
 static RE_PERCENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)\s*%").unwrap());
 
@@ -665,6 +669,43 @@ pub fn find_programmer_cli(custom_path: Option<&str>) -> Option<PathBuf> {
     None
 }
 
+/// 兼容单行格式及 CubeProgrammer 2.24 的多行/ANSI 输出。
+/// 序列号只绑定到所属的 Probe 段，忽略段外 SN 和缺少 SN 的探针。
+fn parse_stlink_probes(output: &str) -> Vec<StLinkProbe> {
+    let mut probes: Vec<StLinkProbe> = Vec::new();
+    let mut pending_index = None;
+    let mut add_probe = |index: u32, serial_number: &str| {
+        if !probes
+            .iter()
+            .any(|probe| probe.index == index && probe.serial_number == serial_number)
+        {
+            probes.push(StLinkProbe {
+                index,
+                serial_number: serial_number.to_string(),
+                description: format!("ST-Link Probe #{} (SN: {})", index, serial_number),
+            });
+        }
+    };
+    for raw_line in output.lines() {
+        let line = clean_cli_text(raw_line);
+        if let Some(caps) = RE_PROBE.captures(&line) {
+            pending_index = caps[1].parse::<u32>().ok();
+            if let Some(serial_number) = caps.get(2) {
+                if let Some(index) = pending_index.take() {
+                    add_probe(index, serial_number.as_str());
+                }
+            }
+        } else if line.to_ascii_lowercase().starts_with("st-link probe") {
+            pending_index = None;
+        } else if let Some(caps) = RE_PROBE_SN.captures(&line) {
+            if let Some(index) = pending_index.take() {
+                add_probe(index, &caps[1]);
+            }
+        }
+    }
+    probes
+}
+
 /// Probes the STM32CubeProgrammer tool and enumerates connected ST-Link probes.
 pub async fn probe_tool_and_devices(custom_cli: Option<String>) -> FlashToolInfo {
     let cli_path = find_programmer_cli(custom_cli.as_deref());
@@ -698,18 +739,13 @@ pub async fn probe_tool_and_devices(custom_cli: Option<String>) -> FlashToolInfo
     cmd_probe.creation_flags(0x08000000);
 
     if let Ok(probe_out) = cmd_probe.output().await {
-        let text = String::from_utf8_lossy(&probe_out.stdout);
-        for line in text.lines() {
-            if let Some(caps) = RE_PROBE.captures(line) {
-                if let Ok(idx) = caps[1].parse::<u32>() {
-                    let sn = caps[2].to_string();
-                    probes.push(StLinkProbe {
-                        index: idx,
-                        serial_number: sn.clone(),
-                        description: format!("ST-Link Probe #{} (SN: {})", idx, sn),
-                    });
-                }
-            }
+        if probe_out.status.success() {
+            let text = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&probe_out.stdout),
+                String::from_utf8_lossy(&probe_out.stderr)
+            );
+            probes = parse_stlink_probes(&text);
         }
     }
 
@@ -1252,6 +1288,89 @@ mod tests {
     impl Drop for TestDirectory {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // 与现场 CubeProgrammer 2.24 的多行、ANSI 着色输出结构一致。
+    const STLINK_224_LIST_OUTPUT: &str = concat!(
+        "STM32CubeProgrammer v2.24.0\r\n",
+        "-------- Connected ST-LINK Probes List --------\r\n",
+        "ST-Link Probe 0 :\r\n",
+        "\x1b[90m   ST-LINK SN  : 1234567890ABCDEF12345678\r\n",
+        "\x1b[39;49m\x1b[0m   ST-LINK FW  : V2J48M35\r\n",
+        "   Access Port Number : 1\r\n",
+        "   Board Name : \r\n",
+    );
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn enumerates_multiline_legacy_and_stderr_stlink_lists() {
+        use std::os::unix::fs::PermissionsExt;
+        for (fixture, use_stderr, expected) in [
+            (
+                STLINK_224_LIST_OUTPUT,
+                false,
+                vec![(0, "1234567890ABCDEF12345678")],
+            ),
+            (
+                STLINK_224_LIST_OUTPUT,
+                true,
+                vec![(0, "1234567890ABCDEF12345678")],
+            ),
+            (
+                "ST-Link Probe 0 : FIRST123\nST-Link Probe 1 : SECOND456\n",
+                false,
+                vec![(0, "FIRST123"), (1, "SECOND456")],
+            ),
+            (
+                "ST-Link Probe 0 :\n  Board Name : Missing SN\nST-Link Probe 1 :\n  ST-LINK SN : SECOND456\nST-Link Probe 2 :\n  ST-LINK SN : THIRD789\n",
+                false,
+                vec![(1, "SECOND456"), (2, "THIRD789")],
+            ),
+            (
+                "ST-LINK SN : ORPHAN123\nST-Link Probe 0 :\nBoard Name : No serial\n",
+                false,
+                vec![],
+            ),
+            (
+                "ST-Link Probe 0 : FIRST123\nST-Link Probe 0 :\nST-LINK SN : FIRST123\n",
+                false,
+                vec![(0, "FIRST123")],
+            ),
+            ("No ST-Link detected\n", false, vec![]),
+        ] {
+            let directory = TestDirectory::new();
+            let cli = directory.0.join("fake-programmer");
+            let redirect = if use_stderr { " >&2" } else { "" };
+            std::fs::write(&cli, format!(
+                "#!/bin/sh\ncase \"$1\" in\n--version) printf 'STM32CubeProgrammer v2.24.0\\n' ;;\n-l) cat <<'NP_TOOLS_PROBES'{redirect}\n{fixture}\nNP_TOOLS_PROBES\n;;\nesac\n"
+            )).unwrap();
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let info = probe_tool_and_devices(Some(cli.to_string_lossy().into_owned())).await;
+            assert!(info.is_available);
+            let actual: Vec<_> = info
+                .probes
+                .iter()
+                .map(|probe| (probe.index, probe.serial_number.as_str()))
+                .collect();
+            assert_eq!(actual, expected, "stderr={use_stderr}, fixture={fixture:?}");
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "set STM32_PROGRAMMER_CLI and EXPECTED_STLINK_SN for read-only USB enumeration"]
+    async fn enumerates_real_stlink_from_environment() {
+        let cli = std::env::var("STM32_PROGRAMMER_CLI").expect("set STM32_PROGRAMMER_CLI");
+        let expected = std::env::var("EXPECTED_STLINK_SN").expect("set EXPECTED_STLINK_SN");
+        let info = probe_tool_and_devices(Some(cli)).await;
+        assert!(info.is_available);
+        assert!(
+            info.probes
+                .iter()
+                .any(|probe| probe.serial_number == expected)
+        );
+        for probe in info.probes {
+            println!("Probe {}: {}", probe.index, probe.serial_number);
         }
     }
 
