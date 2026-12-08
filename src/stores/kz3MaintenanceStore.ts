@@ -47,7 +47,7 @@ export const useKz3MaintenanceStore = defineStore('kz3Maintenance', () => {
   const initialized = ref(false)
   let pending: PendingTransaction | null = null
 
-  const isBusy = computed(() => status.value === 'querying' || status.value === 'writing')
+  const isBusy = computed(() => status.value === 'querying' || status.value === 'writing' || Boolean(serial.exclusiveOwner))
   const hasRebootPending = computed(() =>
     Object.values(snapshots.value).some((snapshot) =>
       snapshot ? snapshotNeedsReboot(snapshot.fields) : false
@@ -223,6 +223,7 @@ export const useKz3MaintenanceStore = defineStore('kz3Maintenance', () => {
   }
 
   async function runQuery(group: Kz3ConfigGroup, followUp = false): Promise<Kz3CommandResult> {
+    if (serial.exclusiveOwner) throw new Error(`串口正在由${serial.exclusiveOwner}独占`)
     const port = serial.connectedPort
     if (!port) throw new Error('请先连接 KZ3 UART1 串口')
     status.value = 'querying'
@@ -238,6 +239,7 @@ export const useKz3MaintenanceStore = defineStore('kz3Maintenance', () => {
   }
 
   async function runWrite(command: string): Promise<Kz3CommandResult> {
+    if (serial.exclusiveOwner) throw new Error(`串口正在由${serial.exclusiveOwner}独占`)
     const port = serial.connectedPort
     if (!port) throw new Error('请先连接 KZ3 UART1 串口')
     status.value = 'writing'

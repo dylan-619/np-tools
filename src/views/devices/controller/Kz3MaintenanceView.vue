@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 import {
   Activity,
   AlertTriangle,
@@ -21,8 +22,11 @@ import {
   TerminalSquare,
   Trash2,
   Lightbulb,
+  Upload,
 } from 'lucide-vue-next'
 import ConfirmModal from '../../../components/common/ConfirmModal.vue'
+import Kz3OtaPanel from '../../../components/controller/Kz3OtaPanel.vue'
+import { useKz3OtaStore } from '../../../stores/kz3OtaStore'
 import { appSaveFile } from '../../../api/sjzdApi'
 import { useSerialStore } from '../../../stores/serialStore'
 import { useControllerDebugStore } from '../../../stores/controllerDebugStore'
@@ -58,10 +62,16 @@ import {
   sleConfirmationLevel,
 } from '../../../utils/kz3UartProtocol'
 
-type Section = 'overview' | Kz3ConfigGroup | 'session'
+type Section = 'overview' | Kz3ConfigGroup | 'session' | 'ota'
 
 const serial = useSerialStore()
 const maintenance = useKz3MaintenanceStore()
+const ota = useKz3OtaStore()
+onBeforeRouteLeave(() => {
+  if (!ota.busy) return true
+  showMessage('程序 OTA 正在执行，请等待安装与运行确认结束后再离开', true)
+  return false
+})
 const httpDebug = useControllerDebugStore()
 const controller = useControllerStore()
 const workspace = useWorkspaceStore()
@@ -126,6 +136,7 @@ const sections: Array<{
   { id: 'wireless', label: '无线承载', caption: 'SLE / Cat.1 · 与 TCP 互斥', icon: Activity },
   { id: 'cat1', label: 'Cat.1 / MQTT', caption: '首配 / 差异 / 重连', icon: Settings2 },
   { id: 'edge', label: 'Edge TCP', caption: 'RUN / SAVED / 客户端', icon: EthernetPort },
+  { id: 'ota', label: '程序 OTA', caption: '工程 BIN / 安装与运行', icon: Upload },
   { id: 'debug', label: '调试日志', caption: '持久化 DEBUG 开关', icon: TerminalSquare },
   { id: 'session', label: '会话记录', caption: '原始回包与审计', icon: FileClock },
 ]
@@ -140,6 +151,7 @@ const serialConfigMatches = computed(() =>
 )
 const maintenanceReady = computed(() => connected.value && serialConfigMatches.value)
 const statusText = computed(() => {
+  if (ota.busy) return '程序 OTA 正在执行'
   if (connected.value && !serialConfigMatches.value) return '串口参数不匹配'
   const labels = {
     disconnected: '未连接',
@@ -359,7 +371,7 @@ async function exportSession() {
   const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
   const path = await appSaveFile(
     `KZ3-UART1维护记录-${timestamp}.json`,
-    maintenance.exportSession(),
+    JSON.stringify({ ...JSON.parse(maintenance.exportSession()), ota: ota.exportSession() }, null, 2),
     'KZ3 UART1 维护记录',
     'json'
   )
@@ -487,7 +499,7 @@ onMounted(() => {
         <div>
           <div class="eyebrow">KZ3 · UART1 DEVICE MAINTENANCE</div>
           <h1>设备初始化与维护工作台</h1>
-          <p>结构化配置 SN、Ethernet、SLE、Cat.1/MQTT、Edge TCP 与调试日志；不修改工程 YAML</p>
+          <p>配置 SN、Ethernet、SLE、Cat.1/MQTT、Edge TCP、调试日志与工程 OTA</p>
         </div>
       </div>
       <div class="header-actions">
@@ -523,6 +535,7 @@ onMounted(() => {
           :key="item.id"
           class="section-item"
           :class="{ active: activeSection === item.id }"
+          :disabled="ota.busy && item.id !== 'ota'"
           @click="activeSection = item.id"
         >
           <component :is="item.icon" :size="17" />
@@ -858,6 +871,8 @@ onMounted(() => {
           <div class="snapshot-card debug-current"><h3>当前 RAM 生效值</h3><strong>{{ field('debug', 'DEBUG') === '1' ? 'DEBUG ON' : field('debug', 'DEBUG') === '0' ? 'DEBUG OFF' : 'UNKNOWN' }}</strong><small>{{ maintenance.snapshots.debug ? formatTime(maintenance.snapshots.debug.receivedAt) : '尚未查询' }}</small></div>
         </section>
 
+        <Kz3OtaPanel v-else-if="activeSection === 'ota'" class="panel-section" />
+
         <section v-else class="panel-section session-section">
           <div class="section-heading"><div><span class="section-kicker">AUDIT TRAIL</span><h2>UART1 维护会话</h2><p>保留命令、原始协议行、结果与时间；写超时不会自动重试。</p></div><div class="heading-actions"><button class="button secondary" @click="exportSession"><Download :size="14" /> 导出 JSON</button><button class="button ghost-danger" :disabled="maintenance.records.length === 0" @click="maintenance.clearSession"><Trash2 :size="14" /> 清空</button></div></div>
           <div class="session-table"><div class="session-head"><span>时间</span><span>类型</span><span>命令</span><span>最终协议回包</span><span>结果</span></div><div v-for="record in [...maintenance.records].reverse()" :key="record.id" class="session-row"><time>{{ formatTime(record.completedAt) }}</time><span>{{ { query: '查询', write: '写入', follow_up_query: '写后复核' }[record.operation] }}</span><code>{{ record.command }}</code><code :title="record.rawLines.join('\n')">{{ record.protocolLine || record.error || '无协议回包' }}</code><strong :class="record.status === 'ok' ? 'good' : 'warn'">{{ record.status }}</strong></div><div v-if="maintenance.records.length === 0" class="empty-state"><FileClock :size="28" /><span>本次会话还没有命令记录</span></div></div>
@@ -867,7 +882,7 @@ onMounted(() => {
       <aside class="live-rail">
         <div class="rail-title"><Activity :size="15" /><strong>实时事务</strong></div>
         <div class="rail-metric"><span>状态</span><strong>{{ statusText }}</strong></div>
-        <div class="rail-metric"><span>当前命令</span><code>{{ maintenance.currentCommand || 'IDLE' }}</code></div>
+        <div class="rail-metric"><span>当前命令</span><code>{{ ota.busy ? ota.progress.message : maintenance.currentCommand || 'IDLE' }}</code></div>
         <div class="rail-metric"><span>RX / TX</span><code>{{ serial.rxBytes }} / {{ serial.txBytes }} B</code></div>
         <div v-if="maintenance.lastError" class="rail-error"><AlertTriangle :size="14" />{{ maintenance.lastError }}</div>
         <div class="raw-feed"><div class="raw-title">最近 UART 行</div><div v-for="line in serial.logs.slice(-12).reverse()" :key="line.id" class="raw-line" :class="line.direction"><time>{{ line.timestamp }}</time><span>{{ line.direction.toUpperCase() }}</span><code>{{ line.text }}</code></div><div v-if="serial.logs.length === 0" class="raw-empty">等待串口数据</div></div>

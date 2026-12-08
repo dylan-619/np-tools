@@ -1,4 +1,4 @@
-# NP-Tools 工业硬件产品调试与配置平台 (v1.1.4)
+# NP-Tools 工业硬件产品调试与配置平台 (v1.1.5)
 
 > 基于 **Tauri v2 + Rust + Vue 3 (Vite + TypeScript) + Pinia + ECharts** 构建的高性能、跨平台（Windows / macOS）现代化工业硬件调试与产线生产配置工具。
 
@@ -29,6 +29,7 @@
   - 北向通信字段可继续导出工程审阅 CSV，也可生成 `smart-edge-gateway` 采集点全量导入格式的 `.xlsx`。网关 Excel 固定输出 14 列契约，按 KZ3 五位 Modicon 地址推导功能码，规范映射 `BOOLEAN/INT16/UINT16/INT32/UINT32/FLOAT`，保持 `00001` 等地址为文本，并使用 Modbus TCP Unit ID 1、1000 ms 采集间隔；导入前仍需在网关页面选中对应的 `MODBUS_TCP` 设备并备份原点表。
   - 提供独立的 UART1 设备初始化与维护工作台：固定 `115200 8N1`，结构化配置生产 SN、Ethernet、星闪 SLE、Cat.1/MQTT、Edge TCP 和调试日志；支持写前校验、写后查询、RUN/SAVED 对照、SLE 多层生效状态及会话记录导出。Ethernet 重启后只能由 `SAVED_*` 回读值生成单一 HTTP 复连候选，不扫描网络；Edge TCP 的 `ONLINE` 仅表示固件客户端状态，不等同于网关路由或现场业务验收。
   - 星闪地址查询时同时读取生产 SN 与 SLE 参数：默认回填 SN 后四位，已有显式地址优先；允许输入 `1..2047` 手动避开同网地址冲突，输入 `0` 恢复跟随 SN。界面分别展示实际地址与已保存地址，写前按固件范围校验。
+  - 维护页提供 **程序 OTA**：选择工程签名 BIN → 查询并核对当前串口设备 → 确认烧录。复用已连接的 UART1（115200 8N1），显示传输、设备验签、激活和重启后的安装/运行结果；升级期间独占串口，激活只发送一次，重启后静默 8 秒再只读确认。文件结构、SHA-256 和 Base 契约在下发前检查，签名由设备验证；不会自动清零数据、补发退出维护或覆盖未结束的安装事务。详见 [KZ3 串口 OTA 使用与验证](docs/verification/2026-12-08-KZ3串口OTA入口.md)。
   - YAML 导入兼容既有 `kz3-project-io/v3` 和 PLC IDE 的 `kz3-iec-project-io/v1`。IEC 工程按 `bindings` 与活动 `northbound.layout` 生成调试视图，保留点名、描述、地址、类型、范围、单位与持久化策略；导入后进入在线调试，未连接时也可查看点表。IEC 组态仍在 PLC IDE 编辑，默认值和扫描周期不从单份 YAML 猜测，导出保留原文件字节；无需修改 Base 或 SDK。
   - 配套本次 `OTA_DEV` 互斥 Base 时，星闪、4G、TCP 直连三选一：保存无线模式会关闭 TCP，启用 TCP 后重启会关闭无线；参数更新不切换通道。这里的 TCP 直连特指 Edge TCP / Netty，HTTP 和 Modbus TCP 服务及原有写入门禁保持不变。维护页在模式保存后回读两组并显示当前/下次启动选择，旧 Base 未关闭 TCP 或仍同时运行无线时明确提示，保存后需安全重启复核。
   - 当前 `KZ3_F427_SLE_V1` 的 `TCP_NETTY` 固件分支不提供旧版 `@CFG,IO,*` 系统角色命令；工具已收敛为当前支持的 `@CFG,EDGE,*`。详见 [SJZDV3 与 KZ3 F427 调试兼容性核查](docs/SJZDV3与KZ3_F427_SLE_V1调试兼容性核查.md)。
@@ -116,7 +117,7 @@ pnpm tauri build
 
 #### 打包输出产物路径：
 编译完成后，可在以下路径获取独立的 Windows 安装程序：
-- **NSIS 一键安装包**：`src-tauri\target\release\bundle\nsis\NP-Tools_1.1.4_x64-setup.exe`
+- **NSIS 一键安装包**：`src-tauri\target\release\bundle\nsis\NP-Tools_1.1.5_x64-setup.exe`
 - **单文件便携可执行程序**：`src-tauri\target\release\np-tools.exe`
 
 ---
@@ -212,3 +213,10 @@ np-tools/
 - SJZ 终端增加网口配置回显、F411/F412 能力识别、关闭主动上报与模块状态回读；上报方式切换集中到网络参数上方。
 - Modbus TCP 支持虚拟 Unit 250，RTU 继续限制从站地址为 1..247。
 - 补充控制器与数据采集终端操作手册。推送 `v1.1.4` 标签后，由 GitHub Actions 构建 Windows、macOS Apple Silicon 和 macOS Intel 安装包。
+
+### v1.1.5（2026-12-08）
+
+- KZ3 UART1 维护页新增“程序 OTA”：选择工程签名 BIN、核对设备、传包、设备验签、激活安装与重启后的运行确认。
+- 增加文件/契约校验、升级期间串口独占、单次激活与 8 秒启动静默；超时、同包重装和已安装未运行分别报告，保留会话导出。
+- 包含 KZ3 Bootloader 独立分区烧录入口、CubeProgrammer 多探针识别与禁用提示修复，以及星闪地址回填/手动配置修复。
+- 发布标签 `v1.1.5`，由现有 GitHub Actions 构建 Windows、macOS Apple Silicon 和 macOS Intel 安装包。实板 UART OTA 仍待验证。

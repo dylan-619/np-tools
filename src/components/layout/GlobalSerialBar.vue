@@ -54,7 +54,7 @@ onMounted(() => {
       <div class="status-indicator">
         <span class="status-dot" :class="{ connected: !!serial.connectedPort }" />
         <span v-if="!compact" class="status-copy">
-          <strong>{{ serial.connectedPort ? '串口已连接' : '串口未连接' }}</strong>
+          <strong>{{ serial.exclusiveOwner || (serial.connectedPort ? '串口已连接' : '串口未连接') }}</strong>
           <small>{{ serialConfigSummary }}</small>
         </span>
       </div>
@@ -95,7 +95,7 @@ onMounted(() => {
       <button
         class="connect-action-btn"
         :class="{ connected: !!serial.connectedPort }"
-        :disabled="!serial.selectedPort && !serial.connectedPort"
+        :disabled="Boolean(serial.exclusiveOwner) || (!serial.selectedPort && !serial.connectedPort)"
         @click="serial.toggleConnection"
         :title="serial.connectedPort ? '断开串口' : '打开串口'"
       >
@@ -169,6 +169,7 @@ onMounted(() => {
         <button
           class="pin-btn"
           :class="{ active: serial.dtrState }"
+          :disabled="Boolean(serial.exclusiveOwner)"
           @click="serial.toggleDtr"
           title="Data Terminal Ready"
         >
@@ -177,6 +178,7 @@ onMounted(() => {
         <button
           class="pin-btn"
           :class="{ active: serial.rtsState }"
+          :disabled="Boolean(serial.exclusiveOwner)"
           @click="serial.toggleRts"
           title="Request To Send"
         >

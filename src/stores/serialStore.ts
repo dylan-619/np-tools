@@ -86,6 +86,9 @@ export const useSerialStore = defineStore('serial', () => {
 
   const selectedPort = ref('')
   const connectedPort = ref<string | null>(null)
+  const exclusiveOwner = ref('')
+  let exclusiveToken: symbol | null = null
+  let writesInFlight = 0
   const logs = ref<TerminalLogLine[]>([])
   const rxBytes = ref(0)
   const txBytes = ref(0)
@@ -244,6 +247,7 @@ export const useSerialStore = defineStore('serial', () => {
   }
 
   async function connect(portName?: string, options: SerialConnectOptions = {}) {
+    if (exclusiveOwner.value) throw new Error(`串口正在由${exclusiveOwner.value}独占`)
     const target = portName || selectedPort.value
     if (!target) return
 
@@ -338,8 +342,10 @@ export const useSerialStore = defineStore('serial', () => {
   }
 
   async function disconnect() {
+    if (exclusiveOwner.value) throw new Error(`串口正在由${exclusiveOwner.value}独占，暂不能断开`)
     if (!connectedPort.value) return
     const target = connectedPort.value
+    loading.value = true
     errorMsg.value = ''
     let recordingError = ''
     try {
@@ -357,6 +363,8 @@ export const useSerialStore = defineStore('serial', () => {
       if (recordingError) errorMsg.value = `${recordingError}；串口已继续关闭`
     } catch (err: any) {
       errorMsg.value = `关闭串口失败: ${String(err)}`
+    } finally {
+      loading.value = false
     }
   }
 
@@ -376,8 +384,10 @@ export const useSerialStore = defineStore('serial', () => {
       addLF?: boolean
       exactBytes?: boolean
       logText?: string
+      lease?: symbol
     } = {}
   ): Promise<void> {
+    if (exclusiveToken && options.lease !== exclusiveToken) throw new Error(`串口正在由${exclusiveOwner.value}独占`)
     if (!connectedPort.value || !text) return
 
     let payload: number[] = []
@@ -401,6 +411,7 @@ export const useSerialStore = defineStore('serial', () => {
 
     if (options.logText !== undefined) echoText = options.logText
 
+    writesInFlight++
     try {
       await writePort(connectedPort.value, payload)
       txBytes.value += payload.length
@@ -414,10 +425,33 @@ export const useSerialStore = defineStore('serial', () => {
         isRecording.value = false
       }
       throw err
+    } finally {
+      writesInFlight--
+    }
+  }
+
+  /** Lease covers OTA TX and the reboot quiet interval; callers release it in finally. */
+  function acquireExclusive(owner: string) {
+    if (!connectedPort.value || loading.value || writesInFlight || exclusiveToken) {
+      throw new Error('串口未就绪或仍有操作正在进行，请等待后重试')
+    }
+    const token = Symbol(owner)
+    const path = connectedPort.value
+    exclusiveToken = token
+    exclusiveOwner.value = owner
+    return {
+      send: (wire: string) => {
+        if (exclusiveToken !== token || connectedPort.value !== path) return Promise.reject(new Error('OTA 串口租约或目标已失效'))
+        return sendRaw(wire, { exactBytes: true, lease: token })
+      },
+      release() {
+        if (exclusiveToken === token) { exclusiveToken = null; exclusiveOwner.value = '' }
+      },
     }
   }
 
   async function toggleDtr() {
+    if (exclusiveOwner.value) return
     if (!connectedPort.value) return
     try {
       dtrState.value = !dtrState.value
@@ -429,6 +463,7 @@ export const useSerialStore = defineStore('serial', () => {
   }
 
   async function toggleRts() {
+    if (exclusiveOwner.value) return
     if (!connectedPort.value) return
     try {
       rtsState.value = !rtsState.value
@@ -458,6 +493,8 @@ export const useSerialStore = defineStore('serial', () => {
     errorMsg,
     selectedPort,
     connectedPort,
+    exclusiveOwner,
+    acquireExclusive,
     logs,
     rxBytes,
     txBytes,
