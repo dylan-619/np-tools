@@ -51,10 +51,10 @@ function simulator(options = {}) {
     ota_protocol: 2, update_enabled: 1, auto_run_after_ota: options.autoRun ?? 1,
     contract: ZERO, base_version: '2.0.0', board_type: 'KZ3', ...options.info }
   const oldId = options.samePackage ? pkg.packageId : 'b'.repeat(64)
-  const status = (request, extra = {}) => ({ op: request.op, code: 0, state: 0, phase: 1,
+  const status = (request, extra = {}) => ({ op: request.op, code: 0, state: 0,
     flags: 128, next_offset: 0, progress: 0, error: 0, active: active ? pkg.packageId : oldId,
     candidate: ZERO, backup: ZERO, project_loaded: 1, project_state: 2, scan_sequence: (scan++ >>> 0),
-    active_fault_flags: 0, auto_run: 2, run_error: 0,
+    active_fault_flags: 0, auto_run: 2, run_error: 0, phase: active ? 1 : options.initialStatus?.phase ?? 1,
     ...(request.sid === undefined ? {} : { sid: request.sid, seq: request.seq }), ...extra })
   const transport = { async exchange(request, timeoutMs) {
     calls.push(structuredClone(request))
@@ -65,7 +65,7 @@ function simulator(options = {}) {
     if (request.op === 'info') return request.flags === 1
       ? { op: 'info', code: 0, query: 1, present: 1, revision: active ? pkg.revision : 6,
         project_id: active ? pkg.projectId : 'old-project', project_version: active ? pkg.projectVersion : '0.9.0',
-        package_id: active ? pkg.packageId : oldId, ...(active ? options.identity : {}) }
+        package_id: active ? pkg.packageId : oldId, ...(active ? options.identity : options.initialIdentity) }
       : { ...info }
     if (request.op === 'open') return { op: 'open', code: 0, sid: 11, next_seq: 1, ttl_ms: 120000 }
     if (request.op === 'begin') return status(request, { state: 1, phase: 1, flags: 129 })
@@ -136,12 +136,37 @@ test('契约、容量、能力或版本不匹配时禁止发送 begin', async ()
   }
   assert.match(otaCompatibilityError({ ...simulator().info, capabilities: 0 }, { ...pkg, capabilities: 1 }), /不匹配/)
 })
-test('不覆盖接收中、已提交或恢复中的既存事务', async () => {
-  for (const initialStatus of [{ state: 2 }, { phase: 3 }, { phase: 7 }]) {
+test('不覆盖接收中、已验签、已提交或恢复中的既存事务', async () => {
+  for (const initialStatus of [{ state: 1 }, { state: 2 }, { state: 3 }, { state: 4 },
+    ...[2, 3, 4, 5, 6, 7].map(phase => ({ phase })),
+    ...[1, 2, 3].map(state => ({ phase: 8, state }))]) {
     const mock = simulator({ initialStatus }); await assert.rejects(mock.client.upload(bytes, pkg), /事务/)
     assert.ok(!mock.calls.some(x => ['begin', 'abort'].includes(x.op)))
   }
 })
+const firstInstallCases = [
+  { label: '已初始化但尚无工程', status: { phase: 0, state: 0, flags: 1, active: ZERO } },
+  { label: '全新设备的空白升级记录', status: { phase: 8, state: 4, flags: 1, error: 3, active: ZERO } },
+  { label: '无已装载工程的恢复失败', status: { phase: 8, state: 0, flags: 131 } },
+]
+const absentIdentity = { present: 0, revision: 0, project_id: '', project_version: '', package_id: ZERO }
+for (const scenario of firstInstallCases) {
+  test(`首次安装入口允许${scenario.label}并完成安装运行确认`, async () => {
+    const mock = simulator({ initialStatus: { ...scenario.status, project_loaded: 0, project_state: 0, scan_sequence: 0 }, initialIdentity: absentIdentity })
+    await mock.client.upload(bytes, pkg)
+    assert.equal(mock.calls.filter(request => request.op === 'begin').length, 1)
+    assert.equal(mock.calls.filter(request => request.op === 'activate').length, 1)
+    assert.equal(mock.events.at(-1).stage, 'complete')
+    assert.ok(!mock.calls.some(request => ['abort', 'accept_data', 'exit', 'rollback'].includes(request.op)))
+  })
+  test(`首次安装界面允许${scenario.label}`, async t => {
+    const { ota } = stores(t)
+    await ota.selectFile(new File([bytes], 'project.bin'))
+    ota.device = { info: simulator().info, status: scenario.status, identity: absentIdentity }
+    ota.devicePort = 'mock-uart'
+    assert.equal(ota.disabledReason, '')
+  })
+}
 test('传输超时仅原样重试同一个块和 seq', async () => {
   let missed = false
   const mock = simulator({ intercept(request) { if (request.op === 'data' && !missed) { missed = true; throw new OtaTimeout('lost') } } })

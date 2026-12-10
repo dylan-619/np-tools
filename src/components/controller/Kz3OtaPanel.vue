@@ -5,6 +5,7 @@ import ConfirmModal from '../common/ConfirmModal.vue'
 import { useKz3OtaStore } from '../../stores/kz3OtaStore'
 import { useSerialStore } from '../../stores/serialStore'
 import { useKz3MaintenanceStore } from '../../stores/kz3MaintenanceStore'
+import { otaStartError } from '../../utils/kz3OtaProtocol'
 
 const ota = useKz3OtaStore()
 const serial = useSerialStore()
@@ -14,8 +15,9 @@ const actionError = ref('')
 const resultLabels = { idle: '等待操作', running: '升级成功 · 运行中', installed: '已安装 · 请复核运行',
   not_running: '已安装 · 未运行', unknown: '结果待确认', failed: '操作未完成' }
 const phaseLabels: Record<number, string> = { 0: '尚未安装', 1: '已确认', 2: '备份中', 3: '安装已提交',
-  4: '等待重启安装', 5: '安装中', 6: '已启动', 7: '恢复中', 8: '恢复失败' }
+  4: '安装中', 5: '已启动，待确认', 6: '恢复中', 7: '恢复已启动，待确认', 8: '恢复失败' }
 const deviceCurrent = computed(() => ota.device && ota.devicePort === serial.connectedPort)
+const recoveryReady = computed(() => deviceCurrent.value && ota.device?.status.phase === 8 && !otaStartError(ota.device.status))
 const displayedError = computed(() => actionError.value || ota.error)
 
 async function chooseFile(event: Event) {
@@ -71,7 +73,7 @@ async function confirmStart() {
           <div><dt>Base 版本</dt><dd>{{ deviceCurrent ? ota.device?.info.base_version : '—' }}</dd></div>
           <div><dt>当前工程</dt><dd>{{ deviceCurrent ? (ota.device?.identity.project_id || '未安装工程') : '—' }}</dd></div>
           <div><dt>当前版本</dt><dd>{{ deviceCurrent && ota.device?.identity.present ? `${ota.device.identity.project_version} / R${ota.device.identity.revision}` : '—' }}</dd></div>
-          <div><dt>安装状态</dt><dd>{{ deviceCurrent ? (phaseLabels[Number(ota.device?.status.phase)] || `阶段 ${ota.device?.status.phase}`) : '—' }}</dd></div>
+          <div><dt>安装状态</dt><dd>{{ recoveryReady ? '待安装 / 可重装' : deviceCurrent ? (phaseLabels[Number(ota.device?.status.phase)] || `阶段 ${ota.device?.status.phase}`) : '—' }}</dd></div>
           <div v-if="deviceCurrent"><dt>运行状态</dt><dd>{{ ota.device?.status.project_state === 2 ? '运行中' : ota.device?.status.project_state === 1 ? '停止' : '未确认' }} · run_error={{ ota.device?.status.run_error ?? '未提供' }}</dd></div>
         </dl>
       </div>
@@ -84,6 +86,7 @@ async function confirmStart() {
       <ol class="ota-steps" aria-label="OTA 升级步骤"><li>核对设备</li><li>传输 BIN</li><li>设备验签</li><li>激活安装</li><li>回读确认</li></ol>
       <p v-if="ota.busy" class="ota-hint">{{ ota.activity === 'query' ? '正在读取设备信息，请稍候。' : '正在独占 UART1，查询、重启、断开及 DTR / RTS 操作已锁定。请保持供电并等待最终结果。' }}</p>
       <p v-else-if="ota.disabledReason" class="ota-hint">{{ ota.disabledReason }}</p>
+      <p v-else-if="recoveryReady" class="ota-hint" role="status">当前可重新安装工程；请确认现场具备停机条件后点击“开始烧录 OTA”。</p>
       <div v-if="displayedError" class="ota-error" role="alert"><AlertTriangle :size="16" aria-hidden="true" /><span>{{ displayedError }}</span></div>
       <div v-if="ota.outcome === 'running'" class="ota-success" role="status"><CheckCircle2 :size="16" aria-hidden="true" /> 工程身份匹配，运行状态正常，扫描序号持续推进。</div>
       <button class="ota-button primary" :disabled="Boolean(ota.disabledReason)" @click="requestStart"><Upload :size="15" aria-hidden="true" /> {{ ota.busy ? (ota.activity === 'query' ? '正在查询…' : '正在烧录…') : '开始烧录 OTA' }}</button>

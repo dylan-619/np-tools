@@ -6,7 +6,7 @@ import { KZ3_UART_CONFIG } from '../utils/kz3UartProtocol'
 import { inspectKz3OtaPackage, type Kz3OtaPackage } from '../utils/kz3OtaPackage'
 import {
   createOtaUartTransport, Kz3OtaClient, OtaNotRunning, OtaUncertain,
-  otaCompatibilityError, type OtaDevice, type OtaProgress,
+  otaCompatibilityError, otaStartError, type OtaDevice, type OtaProgress,
 } from '../utils/kz3OtaProtocol'
 
 export const useKz3OtaStore = defineStore('kz3Ota', () => {
@@ -38,8 +38,7 @@ export const useKz3OtaStore = defineStore('kz3Ota', () => {
     if (!device.value || devicePort.value !== serial.connectedPort) return '请先查询并核对当前串口设备'
     const incompatible = otaCompatibilityError(device.value.info, pkg.value)
     if (incompatible) return incompatible
-    if (device.value.status.state !== 0 || ![0, 1].includes(Number(device.value.status.phase))) return '设备已有升级或恢复事务，请先查询处理'
-    return ''
+    return otaStartError(device.value.status)
   })
 
   function report(value: OtaProgress) {

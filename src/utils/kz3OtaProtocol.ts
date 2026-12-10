@@ -111,6 +111,15 @@ export function otaCompatibilityError(info: OtaReply, pkg: Kz3OtaPackage): strin
   return ''
 }
 
+/** 与固件 IdlePhase/ProjectUpdate_Begin 对齐；界面与实际上传共用同一入口判断。 */
+export function otaStartError(status: OtaReply): string {
+  if (status.state === 0 && [0, 1, 8].includes(status.phase as number)) return ''
+  // 空白/损坏升级记录会发布 phase=8、state=4。正常 begin 在安全停机后修复记录，
+  // 不能将其误判为进行中的安装。其他 phase 的 state=4 仍可能是异步数据事务。
+  if (status.phase === 8 && status.state === 4) return ''
+  return '设备已有未结束的升级或恢复事务，请先查询处理；工具不会覆盖或取消现有任务'
+}
+
 export function otaCrc32(bytes: Uint8Array): string {
   let crc = 0xffffffff
   for (const byte of bytes) {
@@ -271,9 +280,8 @@ export class Kz3OtaClient {
     const initial = await this.inspectDevice()
     const compatibility = otaCompatibilityError(initial.info, pkg)
     if (compatibility) throw new Error(compatibility)
-    if (initial.status.state !== 0 || ![0, 1].includes(Number(initial.status.phase))) {
-      throw new Error('设备已有未结束的升级或恢复事务，请先查询处理；工具不会覆盖或取消现有任务')
-    }
+    const blocked = otaStartError(initial.status)
+    if (blocked) throw new Error(blocked)
     const session = await this.discovery('open')
     this.sid = Number(session.sid)
     this.seq = Number(session.next_seq)

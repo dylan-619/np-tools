@@ -1,4 +1,4 @@
-# NP-Tools 工业硬件产品调试与配置平台 (v1.1.5)
+# NP-Tools 工业硬件产品调试与配置平台 (v1.1.6)
 
 > 基于 **Tauri v2 + Rust + Vue 3 (Vite + TypeScript) + Pinia + ECharts** 构建的高性能、跨平台（Windows / macOS）现代化工业硬件调试与产线生产配置工具。
 
@@ -117,7 +117,7 @@ pnpm tauri build
 
 #### 打包输出产物路径：
 编译完成后，可在以下路径获取独立的 Windows 安装程序：
-- **NSIS 一键安装包**：`src-tauri\target\release\bundle\nsis\NP-Tools_1.1.5_x64-setup.exe`
+- **NSIS 一键安装包**：`src-tauri\target\release\bundle\nsis\NP-Tools_1.1.6_x64-setup.exe`
 - **单文件便携可执行程序**：`src-tauri\target\release\np-tools.exe`
 
 ---
@@ -220,3 +220,9 @@ np-tools/
 - 增加文件/契约校验、升级期间串口独占、单次激活与 8 秒启动静默；超时、同包重装和已安装未运行分别报告，保留会话导出。
 - 包含 KZ3 Bootloader 独立分区烧录入口、CubeProgrammer 多探针识别与禁用提示修复，以及星闪地址回填/手动配置修复。
 - 发布标签 `v1.1.5`，由现有 GitHub Actions 构建 Windows、macOS Apple Silicon 和 macOS Intel 安装包。实板 UART OTA 仍待验证。
+
+### v1.1.6（2026-12-10）
+
+- 修复首次程序安装被“恢复失败”状态禁用的问题：允许设备从空白升级记录或恢复失败的可重装状态通过正常 OTA begin 初始化并安装工程。
+- 界面按钮与上传前检查共用同一状态判断；保留正在接收、已验签候选、已提交安装、恢复与异步数据事务的阻断。
+- 增加全新设备、无工程和恢复失败的界面/完整上传回归；“待安装 / 可重装”状态提供明确操作提示。
